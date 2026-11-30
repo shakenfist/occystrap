@@ -24,6 +24,32 @@ repos:
 
   - repo: local
     hooks:
+      # The source size ratchet, from shakenfist/development's
+      # templates/source-size-ratchet/. Fails when a file already over
+      # 1,500 lines grows past its entry in tools/source-size-baseline,
+      # or when a new file crosses that line with no entry. First in
+      # this list because it takes well under a second, where the tox
+      # hooks below build environments.
+      - id: source-size-ratchet
+        name: source size ratchet
+        # python3 rather than relying on the copy's executable bit,
+        # which a copy made by hand or through a web editor can lose.
+        # -I (isolated mode) keeps tools/ off sys.path, so a module a
+        # pull request plants there, such as tools/fnmatch.py, cannot
+        # shadow the standard library and run inside the hook.
+        entry: python3 -I tools/source-size-ratchet.py
+        # The script is stdlib only, so it needs no managed environment.
+        language: system
+        # It measures the whole tree against the baseline, not the
+        # files in the commit: a file's verdict depends on its entry in
+        # tools/source-size-baseline, and that file is not source.
+        pass_filenames: false
+        # Any source file, the baseline or the exclude file can change
+        # the verdict, including on a commit that touches only one of
+        # the latter two, so there is no `files:` pattern that is not
+        # narrower than what the check reads.
+        always_run: true
+
       - id: check-log-levels
         name: check log levels
         entry: tools/check-log-levels.sh

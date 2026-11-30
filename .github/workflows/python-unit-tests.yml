@@ -1,7 +1,9 @@
-# Documentation-only changes do not need an ephemeral VM. Nothing in
-# this workflow reads docs/ or the markdown at the top of the tree, and
-# a run here costs tens of minutes of a pool the whole fleet shares, so
-# a pull request which changes only those paths skips it.
+# Documentation-only changes do not need an ephemeral VM. The lint and
+# unit test job reads neither docs/ nor the markdown at the top of the
+# tree, and a run there costs tens of minutes of a pool the whole fleet
+# shares, so a pull request which changes only those paths skips it.
+# The source size ratchet job runs regardless: it is seconds on a
+# static runner, and it measures the whole tree rather than the diff.
 #
 # A filter job rather than trigger-level paths-ignore, because "Can
 # enqueue: unit" is a required status check, and so is "Can merge:
@@ -137,6 +139,63 @@ jobs:
         run: |
           tox -epy3
 
+  # Fails when a source file already over 1,500 lines grows past its
+  # entry in tools/source-size-baseline, or when a new file crosses
+  # that line with no entry. The pre-commit hook runs the same script,
+  # but this repository's CI runs tox and skillsaw rather than
+  # `pre-commit run --all-files`, so without this job the ratchet would
+  # gate only commits made by somebody who has hooks installed, and a
+  # branch pushed with --no-verify would never be measured.
+  #
+  # It does not consume check_paths, for the same reason the hook is
+  # always_run: a source file anywhere, the baseline or the exclude
+  # file can change the verdict, and the job takes seconds. A static
+  # runner is enough -- the script is stdlib-only Python over
+  # `git ls-files`, and installs nothing.
+  source-size-ratchet:
+    name: "Source size ratchet"
+    runs-on: [self-hosted, static]
+    timeout-minutes: 5
+    # Fork-guarded, because the job runs tools/source-size-ratchet.py
+    # from the checkout, which a fork can edit, and this fleet's CI
+    # runs on self-hosted runners. The consequence is deliberate: a
+    # fork pull request reports no ratchet verdict, which is why "Can
+    # enqueue: unit" below counts this job as passed when it was
+    # skipped. On a merge group and on a push the first clause is true,
+    # so the job runs and "Can merge: unit" requires it outright.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+    # The same key shape as lint above, and for the same reasons: keyed
+    # on the commit for a push, so a later push cannot cancel the run
+    # release.yml's CI gate needs for an earlier commit, and on the
+    # base branch for a first merge queue attempt, so a superseded
+    # queue build is cancelled.
+    concurrency:
+      group: >-
+        ${{ github.workflow }}-source-size-ratchet-${{
+        github.event_name == 'push' && format('push-{0}', github.sha)
+        || github.event_name == 'merge_group' && github.run_attempt == '1'
+        && format('merge_group-{0}', github.event.merge_group.base_ref)
+        || github.ref }}
+      cancel-in-progress: true
+    # Read-only: the job runs a script from the checkout and needs no more.
+    permissions:
+      contents: read
+
+    steps:
+      # Nothing here pushes, and the script below would otherwise find
+      # the token in the checkout's git config.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # -I (isolated mode) keeps tools/ off sys.path, so a module a
+      # pull request plants there, such as tools/fnmatch.py, cannot
+      # shadow the standard library and run inside the check.
+      - name: Check source files against the baseline
+        run: python3 -I tools/source-size-ratchet.py
+
   # Two aggregator checks, collecting this workflow's jobs into one
   # result each, in the shape described at
   # https://boinkor.net/2023/11/neat-github-actions-patterns-for-github-merge-queues/
@@ -162,6 +221,7 @@ jobs:
     needs:
       - check_paths
       - lint
+      - source-size-ratchet
     # always(), not !cancelled(): if the run is cancelled as a
     # whole, this must still run and fail on the cancelled needs.
     # A skipped check satisfies a required one, so a skip here
@@ -172,13 +232,15 @@ jobs:
     runs-on: [self-hosted, static]
     timeout-minutes: 5
     steps:
-      # Only the lint job may be skipped here, and only because
-      # check_paths found nothing but docs. Any other skipped job fails.
+      # Two jobs may be skipped here: lint, because check_paths found
+      # nothing but docs, and source-size-ratchet, because the pull
+      # request is from a fork and the job is fork-guarded. Any other
+      # skipped job fails.
       - name: Transform outcomes
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          echo "ALL_SUCCESS=$(echo "${NEEDS_JSON}" | jq 'to_entries | map(.value.result == "success" or (.key == "lint" and .value.result == "skipped")) | all')" >> "${GITHUB_ENV}"
+          echo "ALL_SUCCESS=$(echo "${NEEDS_JSON}" | jq 'to_entries | map(.value.result == "success" or ((.key == "lint" or .key == "source-size-ratchet") and .value.result == "skipped")) | all')" >> "${GITHUB_ENV}"
       - name: Check outcomes
         run: |
           [ "${ALL_SUCCESS}" == true ]
@@ -188,6 +250,7 @@ jobs:
     needs:
       - check_paths
       - lint
+      - source-size-ratchet
     # always(), not !cancelled(): if the run is cancelled as a
     # whole, this must still run and fail on the cancelled needs.
     # A skipped check satisfies a required one, so a skip here
