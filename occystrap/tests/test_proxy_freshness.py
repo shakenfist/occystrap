@@ -125,6 +125,25 @@ class TestFreshnessChecker(unittest.TestCase):
                 checker.is_fresh('repo', 'tag', self.head))
         self.assertEqual(0, self.head.call_count)
 
+    def test_recorded_none_still_counts_as_a_check(self):
+        """Finding no digest to compare against is itself a
+        check, so the interval rate limits it like any other.
+        Without that, a registry which sends no digest header
+        would be re-fetched on every single request."""
+        checker = FreshnessChecker(interval=60)
+        checker.record('repo', 'tag', None)
+        checked = checker._records['repo:tag']['checked']
+        with mock.patch(
+                'occystrap.proxy_freshness.time.monotonic',
+                return_value=checked + 61):
+            self.assertFalse(
+                checker.is_fresh('repo', 'tag', self.head))
+            # The check time moved on, so the next request is
+            # inside the interval and is not re-fetched again.
+            self.assertTrue(
+                checker.is_fresh('repo', 'tag', self.head))
+        self.assertEqual(0, self.head.call_count)
+
 
 def _downstream_resp(digest):
     """Build a fake downstream manifest response."""
