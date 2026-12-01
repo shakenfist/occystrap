@@ -16,16 +16,24 @@ an OCI image, for a multi-architecture image resolved to one
 platform, and for any filtered image, so comparing the two would
 report stale on effectively every request and turn the cache off.
 
-This module holds the recorded digests and the comparison logic
-only. The upstream request is injected as a callable, so nothing
-here needs to know how to talk to a registry and nothing here
-needs the network to be tested.
+FreshnessChecker holds the recorded digests and the comparison
+logic only: the upstream request reaches it as an injected
+callable, so the comparison can be tested without a network and
+without a registry. UpstreamManifestProbe is the callable the
+proxy injects. FreshCacheReadMixin is the proxy's read path for
+the downstream cache, which consults both of them; it lives here
+rather than in the handler so that one module holds the whole
+answer to "may this cached manifest be served?".
 """
 
 import threading
 import time
 
 from shakenfist_utilities import logs
+
+from occystrap import constants
+from occystrap.inputs import registry as input_registry
+from occystrap.util import APIException
 
 
 LOG = logs.setup_console(__name__)
@@ -174,3 +182,237 @@ class FreshnessChecker:
             'Upstream digest for %s changed from %s to %s',
             key, recorded, upstream)
         return False
+
+
+class UpstreamManifestProbe:
+    """Asks an upstream registry what a tag's manifest digest is
+    now.
+
+    An instance is callable as (repo, tag) and so can be passed
+    straight to FreshnessChecker.is_fresh().
+
+    Thread-safe. One authenticated Image is kept per repository,
+    because the token a registry issues is scoped to a repository
+    rather than to a tag, and the proxy checks the same handful of
+    repositories over and over.
+    """
+
+    def __init__(self, registry, username=None, password=None,
+                 secure=True):
+        """Create a probe against one upstream registry.
+
+        Args:
+            registry: Upstream registry host.
+            username: Upstream credentials (optional).
+            password: Upstream credentials (optional).
+            secure: Whether to use https.
+        """
+        self._registry = registry
+        self._username = username
+        self._password = password
+        self._secure = secure
+        self._lock = threading.Lock()
+        self._images = {}
+
+    def _image(self, repo):
+        """Return the cached Image for a repository."""
+        with self._lock:
+            img = self._images.get(repo)
+            if img is not None:
+                return img
+
+        # The tag is unused: only request_url() is called on
+        # this Image, and that does not consult it.
+        img = input_registry.Image(
+            self._registry, repo, 'latest',
+            secure=self._secure,
+            username=self._username,
+            password=self._password,
+            max_workers=1)
+
+        with self._lock:
+            # Another thread may have created it
+            existing = self._images.get(repo)
+            if existing is not None:
+                return existing
+            self._images[repo] = img
+        return img
+
+    def __call__(self, repo, tag):
+        """Return upstream's current digest for a tag, or None
+        if upstream reports none.
+
+        The Accept header offers the same four manifest media
+        types the proxy's own fetch of a tag offers, and a
+        narrower set is not interchangeable with it. Asked for
+        fewer types, a registry holding a multi-architecture tag
+        answers with a platform manifest rather than with the
+        index, and that manifest's digest is not the index digest
+        recorded when the tag was cached -- so every such tag
+        would be reported stale on every request for ever,
+        although nothing upstream had changed.
+
+        Request failures are left to propagate, because the
+        caller is what decides what a check it could not complete
+        means.
+        """
+        url = '%s://%s/v2/%s/manifests/%s' % (
+            'https' if self._secure else 'http',
+            self._registry, repo, tag)
+        resp = self._image(repo).request_url(
+            'HEAD', url,
+            headers={
+                'Accept': ','.join([
+                    constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
+                    constants.MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2,
+                    constants.MEDIA_TYPE_OCI_MANIFEST,
+                    constants.MEDIA_TYPE_OCI_INDEX])
+            })
+        return resp.headers.get('Docker-Content-Digest')
+
+
+class FreshCacheReadMixin:
+    """Reads the downstream cache, verifying freshness.
+
+    Mixed into the proxy's HTTP handler, which supplies the rest:
+    a `state` holding the freshness checker and the upstream
+    probe, `_get_downstream_image()`, `_downstream_manifest_url()`,
+    `_get_pull_lock()` and `_pull_and_process()`.
+
+    The handler keeps its HTTP responses and its statistics; what
+    lives here is the sequence which decides whether downstream's
+    copy of a tag may be served, and fetches the tag again when it
+    may not.
+    """
+
+    def _is_fresh(self, repo_name, tag):
+        """Return whether downstream's copy of a tag
+        still matches upstream."""
+        return self.state.freshness.is_fresh(
+            repo_name, tag,
+            self.state.upstream_probe)
+
+    def _probe_downstream(self, downstream_img,
+                          repo_name, tag, method):
+        """Ask downstream for a tag's manifest.
+
+        Returns the response, or None when downstream
+        does not hold the tag. Any other failure
+        propagates: the GET and HEAD handlers answer
+        those differently.
+        """
+        accept = ','.join([
+            constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
+            constants.MEDIA_TYPE_OCI_MANIFEST])
+        try:
+            return downstream_img.request_url(
+                method,
+                self._downstream_manifest_url(
+                    repo_name, tag),
+                headers={'Accept': accept})
+        except APIException as e:
+            if e.args[3] != 404:
+                raise
+            # 404 means downstream does not hold it
+            return None
+
+    def _fresh_downstream_response(
+            self, repo_name, tag, method,
+            fetch_on_miss):
+        """Probe downstream, check its answer is still
+        current upstream, and fetch from upstream when
+        it is not.
+
+        Shared by the GET and HEAD manifest handlers
+        so there is one copy of the lock, probe and
+        fetch sequence. It counts nothing: each
+        handler counts what its own traffic means.
+
+        method ('GET' or 'HEAD') is used for the
+        downstream probes, so the response returned is
+        of that kind. fetch_on_miss says whether a tag
+        downstream does not hold at all should be
+        fetched; a stale copy of one it does hold is
+        fetched either way.
+
+        Returns (resp, verdict), where verdict is
+        'hit' when downstream held content still
+        current upstream, 'stale' when it held a copy
+        upstream had changed since, 'miss' when it
+        does not hold the tag, and 'failed' when the
+        upstream fetch raised. resp is the downstream
+        response to answer with, or None when there is
+        nothing to answer with.
+        """
+        downstream_img = self._get_downstream_image(
+            repo_name)
+        # A fetch no stale copy provoked answers a miss
+        verdict = 'miss'
+
+        # Probe without the per-tag lock first: the
+        # common case is a still fresh hit, and it must
+        # not queue behind another tag's fetch.
+        resp = self._probe_downstream(
+            downstream_img, repo_name, tag, method)
+        if resp is not None and self._is_fresh(
+                repo_name, tag):
+            return resp, 'hit'
+        if resp is None and not fetch_on_miss:
+            return None, 'miss'
+
+        # Upstream has to be consulted. The per-tag
+        # lock makes that one fetch however many
+        # clients ask at once, and the probe is
+        # repeated under it because whoever held it may
+        # have just done this work.
+        with self._get_pull_lock(repo_name, tag):
+            resp = self._probe_downstream(
+                downstream_img, repo_name, tag,
+                method)
+            if resp is not None:
+                if self._is_fresh(repo_name, tag):
+                    return resp, 'hit'
+                verdict = 'stale'
+            elif not fetch_on_miss:
+                return None, 'miss'
+
+            # Fetch from upstream, filter, push
+            # downstream.
+            self.state.processing_semaphore.acquire()
+            with self.state.lock:
+                self.state.active_processing += 1
+            try:
+                self._pull_and_process(
+                    repo_name, tag)
+            except Exception as e:
+                LOG.error(
+                    'Pull-through failed for'
+                    ' %s:%s: %s',
+                    repo_name, tag, e)
+                return None, 'failed'
+            finally:
+                self.state.processing_semaphore \
+                    .release()
+                with self.state.lock:
+                    self.state.active_processing -= 1
+
+        # Now read back from downstream. The Image
+        # remembers the manifest it last read, so tell
+        # it to go and fetch the one just pushed.
+        downstream_img.clear_manifest_cache()
+        try:
+            resp = self._probe_downstream(
+                downstream_img, repo_name, tag,
+                method)
+            if resp is None:
+                LOG.warning(
+                    'Downstream still does not hold'
+                    ' %s:%s after processing it',
+                    repo_name, tag)
+        except Exception as e:
+            LOG.error(
+                'Failed to serve %s:%s from'
+                ' downstream after processing: %s',
+                repo_name, tag, e)
+            resp = None
+        return resp, verdict
