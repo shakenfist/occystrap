@@ -161,7 +161,9 @@ added to it, as this section previously assumed.
 
 - **test_filters_hash_computed**: Push with filters set **and a
   layer cache configured**. Verify `filters_hash` passed to
-  `build_output` is a sha256 hex string (not 'none').
+  `build_output` is a 16 character hex digest (not 'none').
+  `_compute_filters_hash` truncates the sha256 to 16 characters;
+  this section previously said the full digest.
 
 - **test_filters_hash_none_without_layer_cache**: Push with
   filters set but **no** layer cache. Verify
@@ -265,7 +267,12 @@ Uses:
 | `.github/workflows/functional-tests.yml` | Add second registry on port 5001 |
 | `docs/command-reference.md`, `docs/internals.md` | Document freshness; fix the manifest-list claim |
 
-`occystrap/tests/test_proxy.py` is deliberately absent from that
+`occystrap/tests/test_proxy.py` carries no *new* tests for that
+reason, though phase 1 did have to grow it by two lines: two of its
+existing pull-through tests assert that a cache hit is served
+without consulting upstream, which freshness checking deliberately
+makes untrue for an unrecorded tag. Its baseline entry was raised
+from 2085 to 2087 to match. It is otherwise absent from that
 list: `tools/source-size-baseline` pins it at its exact current
 length, so new tests go in new modules.
 
@@ -358,8 +365,12 @@ not: it has no such check, and
 manifest list to the single platform matching the input's
 os/architecture/variant. This paragraph previously claimed the
 restriction applied to both paths; it was corrected on 2026-12-02.
-`docs/command-reference.md` makes the same false claim and has not
-yet been corrected.
+`docs/command-reference.md` made the same false claim and was
+corrected in phase 1. The pull path's silent resolution is filed as
+GitHub issue #215, which records the behaviour and documentation
+mismatch so it is not lost while the multi-arch work waits; the
+documentation half is now done and the behaviour half needs the
+multi-arch decision first.
 
 The pull path's silent resolution is arguably a bug in its own
 right -- a client asking the proxy for a multi-arch image gets a
