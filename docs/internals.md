@@ -392,10 +392,24 @@ Behaviour:
   interval is measured from when upstream was last consulted, whether or
   not it had changed. It has no effect without `--upstream`.
 - An unreachable upstream serves the cached content rather than
-  failing, so an upstream outage does not take the cache down.
+  failing, so an upstream outage does not take the cache down. A check
+  which could not be completed still counts as a check, so
+  `--upstream-check-interval` rate-limits the retrying rather than
+  letting an outage mean a failed probe on every request. The probe's
+  `Image` is built with `retries=0` for the same reason: a check whose
+  failure is non-fatal by design buys nothing by retrying, and the
+  default budget would spend seconds of backoff sleeps inside a
+  handler thread on every probe while upstream was down.
 - Records are in memory only, so a proxy restart causes one re-fetch
   per `repo:tag`. This is a known cost and deliberate: the alternative
   is serving content whose freshness is unknown.
+- The records and the probe's per-repository `Image` cache are
+  session-lifetime, in the same spirit as the proxy's
+  `served_manifests`: neither is pruned. A record is one small dict
+  entry per tag, but each `Image` holds per-thread httpx clients, so a
+  deployment fronting very many repositories should bound the Image
+  cache (LRU or TTL). The probe is built lazily and only when
+  `--upstream` is set, so a push-only proxy pays nothing for it.
 - If upstream omitted `Docker-Content-Digest` when the cache was
   filled, freshness is unverifiable and the tag is re-fetched. The
   check time is still updated, so `--upstream-check-interval`
@@ -405,11 +419,31 @@ Behaviour:
   holds an image HEADs first and stops if the digest matches. A HEAD on
   a tag downstream does not hold at all is still a 404 and triggers no
   upstream fetch.
+- That makes a stale HEAD as expensive as a pull. It takes the per-tag
+  pull lock, acquires `processing_semaphore` and blocks until the image
+  has been fetched, filtered and pushed, which for a multi-GB tag can
+  exceed the shorter timeout a client usually applies to a manifest
+  HEAD. HEAD traffic can therefore occupy all `--concurrency` slots and
+  starve concurrent pushes, which share that budget.
+  `--upstream-check-interval` is the lever for a HEAD-heavy workload:
+  within the interval a HEAD is answered from the cache without
+  touching upstream or the semaphore.
+- A failure during a HEAD is answered as a 404, as it was before
+  freshness checking existed, but the region that covers is now the
+  whole read path. Such a failure is logged at warning level and
+  counted in `images_failed`, so a silently 404-ing HEAD is
+  diagnosable rather than indistinguishable from a tag which does not
+  exist.
 - The shutdown summary includes a count of stale re-fetches
   (`pull_cache_stale`), counted once per re-fetch by both manifest
-  handlers. A GET's re-fetch is counted as a cache miss as well; a
-  HEAD's is not, because a HEAD is not a pull, so this count is not a
-  subset of the misses and can exceed them under HEAD-heavy traffic.
+  handlers. It counts every re-fetch the freshness check provoked, not
+  only the ones upstream had really changed: an absent record (every
+  tag after a restart) and a recorded digest of `None` both count, so
+  on a freshly started proxy the figure is dominated by tags whose
+  freshness was merely unknown. A GET's re-fetch is counted as a cache
+  miss as well; a HEAD's is not, because a HEAD is not a pull, so this
+  count is not a subset of the misses and can exceed them under
+  HEAD-heavy traffic.
 
 ## Parallel Downloads
 

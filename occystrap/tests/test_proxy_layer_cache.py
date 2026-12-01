@@ -1,3 +1,5 @@
+"""Tests for layer cache wiring in the registry proxy."""
+
 import os
 import tempfile
 import unittest

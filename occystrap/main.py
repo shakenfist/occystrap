@@ -1113,7 +1113,8 @@ cli.add_command(check_cmd)
               envvar='OCCYSTRAP_UPSTREAM_PASSWORD',
               help='Password for upstream registry'
               ' (overrides user:pass@ in --upstream)')
-@click.option('--upstream-check-interval', default=0, type=int,
+@click.option('--upstream-check-interval', default=0,
+              type=click.IntRange(min=0),
               help='Seconds between upstream freshness checks'
               ' (default: 0, check on every request;'
               ' no effect without --upstream)')

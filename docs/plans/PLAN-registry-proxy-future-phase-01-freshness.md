@@ -477,3 +477,29 @@ from before step 3 and have all moved. The step 6 row's two citations
 are corrected above; the rest are left, since they will drift again.
 
 **CI.** Recorded on the pull request.
+
+**Review round 1 (2026-12-02).** The automated reviewer raised two
+`fix` items, both real and both taken: the exception path of
+`is_fresh()` never advanced the check time, so an upstream outage cost
+a probe and a warning on every single request rather than one per tag
+per interval; and the probe's `Image` inherited `util.MAX_RETRIES`, so
+each of those probes spent seconds of backoff sleeps inside a handler
+thread. Three `consider` items about code this phase added were taken
+as well: the probe is now built lazily and only when `--upstream` is
+set, a HEAD failure is logged and counted instead of being
+indistinguishable from a tag which does not exist, and
+`--upstream-check-interval` rejects a negative value rather than
+silently behaving like `0`. The round's one documentation correction
+was the shutdown summary's causal claim: `pull_cache_stale` counts
+every re-fetch the check provoked, including the unverifiable ones,
+not only the tags upstream had really changed.
+
+The round's substantive gap was a test one. Nothing exercised the
+restructured read path under concurrency, which the risk table names
+as the failure mode, and the suite would have passed with the
+re-probe taken under the pull lock deleted entirely. The mutant set
+is now fifteen rather than twelve, all killed by the expected test,
+and includes both that deletion and dropping the lock itself. The
+mutants are at `scratchpad/mutants-round1.json` in the session
+scratch directory, which is not durable; the fifteen claims are
+listed in the pull request.

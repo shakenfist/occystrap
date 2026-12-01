@@ -167,6 +167,13 @@ class FreshnessChecker:
         except Exception as e:
             # An upstream outage must not take the cached content
             # down with it, so a failed check serves the cache.
+            # The check time is updated for the same reason the
+            # recorded-None branch above updates it: rate limiting
+            # is driven by when upstream was last consulted, not by
+            # what the check found. Without this an outage would
+            # mean a failed probe -- and a warning -- on every
+            # single request rather than one per tag per interval.
+            self._mark_checked(key)
             LOG.warning(
                 'Could not check upstream freshness for %s: %s',
                 key, e)
@@ -195,6 +202,14 @@ class UpstreamManifestProbe:
     because the token a registry issues is scoped to a repository
     rather than to a tag, and the proxy checks the same handful of
     repositories over and over.
+
+    Both that cache and FreshnessChecker's records are
+    session-lifetime by design, in the same spirit as the proxy's
+    served_manifests note: neither is pruned. A record is one
+    small dict entry per tag, but each Image holds per-thread
+    httpx clients, so a deployment fronting very many repositories
+    should bound this cache (LRU or TTL) rather than let it grow
+    for the life of the process.
     """
 
     def __init__(self, registry, username=None, password=None,
@@ -223,12 +238,21 @@ class UpstreamManifestProbe:
 
         # The tag is unused: only request_url() is called on
         # this Image, and that does not consult it.
+        #
+        # retries=0 is deliberate. A failed freshness check is
+        # non-fatal by design -- the caller serves the cache --
+        # so there is nothing to buy by retrying, and the default
+        # budget of util.MAX_RETRIES would spend seconds of
+        # time.sleep inside a handler thread on every probe while
+        # upstream is down. One fast failure per tag per interval
+        # is what an outage should cost.
         img = input_registry.Image(
             self._registry, repo, 'latest',
             secure=self._secure,
             username=self._username,
             password=self._password,
-            max_workers=1)
+            max_workers=1,
+            retries=0)
 
         with self._lock:
             # Another thread may have created it

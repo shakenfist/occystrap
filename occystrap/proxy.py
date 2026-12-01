@@ -95,13 +95,8 @@ class _ProxyState:
         # the probe which asks upstream that.
         self.freshness = FreshnessChecker(
             upstream_check_interval)
-        ctx_obj = (ctx.obj if ctx and ctx.obj else {})
-        self.upstream_probe = UpstreamManifestProbe(
-            upstream_uri,
-            username=upstream_username,
-            password=upstream_password,
-            secure=(not ctx_obj.get(
-                'INSECURE', False)))
+        self._upstream_probe = None
+        self._upstream_probe_lock = threading.Lock()
 
         # In-progress uploads: uuid -> {path, offset}
         self.uploads = {}
@@ -172,6 +167,45 @@ class _ProxyState:
         # pull_cache_misses as well; a HEAD's is not,
         # because a HEAD is not a pull.
         self.pull_cache_stale = 0
+
+    @property
+    def upstream_probe(self):
+        """The callable which asks upstream for a
+        tag's current manifest digest.
+
+        None when there is no upstream: without
+        `--upstream` no pull handler reaches a probe,
+        and building one anyway would cost an httpx
+        client and a thread pool per proxy for nothing.
+
+        Built on first use rather than in __init__ so
+        that the scheme is read from ctx.obj at the
+        point of use, which is what
+        _get_downstream_image(), _downstream_url() and
+        _pull_and_process() all do. Constructing it
+        eagerly took the scheme from a ctx.obj a caller
+        may not have populated yet.
+        """
+        if not self.upstream_uri:
+            return None
+        with self._upstream_probe_lock:
+            if self._upstream_probe is None:
+                ctx_obj = (
+                    self.ctx.obj
+                    if self.ctx and self.ctx.obj else {})
+                self._upstream_probe = (
+                    UpstreamManifestProbe(
+                        self.upstream_uri,
+                        username=self.upstream_username,
+                        password=self.upstream_password,
+                        secure=(not ctx_obj.get(
+                            'INSECURE', False))))
+            return self._upstream_probe
+
+    @upstream_probe.setter
+    def upstream_probe(self, probe):
+        with self._upstream_probe_lock:
+            self._upstream_probe = probe
 
 
 class _ProxyInput(ImageInput):
@@ -1170,18 +1204,32 @@ class ProxyRegistryHandler(
                 self._fresh_downstream_response(
                     repo_name, tag, 'HEAD',
                     fetch_on_miss=False))
-        except Exception:
+        except Exception as e:
             # Any failure is a 404, as it was before
-            # freshness checking existed.
+            # freshness checking existed. The region
+            # that guards is larger now -- it covers
+            # the upstream fetch and the downstream
+            # read-back -- so the failure is logged
+            # rather than silently rendered as "this
+            # tag does not exist".
+            LOG.warning(
+                'HEAD of %s:%s failed, answering 404:'
+                ' %s', repo_name, tag, e)
             resp, verdict = None, 'failed'
 
-        # The only counter HEAD traffic touches: a
-        # client HEADs the manifest before it pulls,
-        # so counting its requests as pulls too would
-        # report every pulled image twice.
+        # Pull counters are left alone on purpose: a
+        # client HEADs the manifest before it pulls, so
+        # counting its requests as pulls too would
+        # report every pulled image twice. A failure is
+        # not a pull, though, and the HEAD path only
+        # fetches when a cached tag went stale, so it
+        # is counted exactly as the GET path counts it.
         if verdict == 'stale':
             with self.state.lock:
                 self.state.pull_cache_stale += 1
+        elif verdict == 'failed':
+            with self.state.lock:
+                self.state.images_failed += 1
 
         if resp is None:
             self.send_response(404)

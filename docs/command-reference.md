@@ -213,10 +213,14 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
     the default `--upstream-check-interval 0` this check happens on
     every request; a higher value rate-limits the check to once per
     `repo:tag` per interval, and requests inside the interval are
-    served from the cache without contacting upstream
+    served from the cache without contacting upstream. The default of
+    `0` therefore adds an upstream round trip to every cached pull: a
+    small non-zero value such as `60` is worth setting for a
+    latency-sensitive workload
   - If upstream cannot be reached for a check, the cached content is
     served rather than an error, so an upstream outage does not take
-    the cache down with it
+    the cache down with it. A check which failed still counts as a
+    check, so `--upstream-check-interval` rate-limits the retrying
   - Freshness state is held in memory only, so after a proxy restart
     each `repo:tag` is fetched from upstream once more on its first
     request, even though downstream holds it. This is deliberate:
@@ -229,9 +233,18 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
     the image before answering, because a client that already holds
     an image sends a `HEAD` first and stops if the digest matches. A
     `HEAD` on a tag downstream does not hold at all is still a 404
-    and does not trigger an upstream fetch
+    and does not trigger an upstream fetch. That re-processing is a
+    full image fetch, so such a `HEAD` blocks for as long as a pull
+    and consumes a `--concurrency` slot; see
+    [internals](internals.md) for what that costs a `HEAD`-heavy
+    workload
   - The shutdown summary reports how many tags were re-fetched
-    because upstream had changed. A `GET`'s re-fetch also counts as
+    because upstream had changed or because their freshness could
+    not be verified -- the latter includes the one re-fetch per
+    `repo:tag` a proxy restart causes, and tags from a registry
+    which sends no `Docker-Content-Digest` header, so on a
+    freshly started proxy the count is dominated by those rather
+    than by real upstream changes. A `GET`'s re-fetch also counts as
     a cache miss; a `HEAD`'s does not, since a `HEAD` is not a pull,
     so this count is not a subset of the misses
 
