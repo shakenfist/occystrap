@@ -167,8 +167,10 @@ class _ProxyState:
         self.pull_cache_misses = 0
         # Cached tags which upstream had changed, and
         # which were therefore fetched again. Counted
-        # once per re-fetch, and a subset of the
-        # fetches counted by pull_cache_misses.
+        # once per re-fetch, by both manifest handlers.
+        # A GET's re-fetch is counted by
+        # pull_cache_misses as well; a HEAD's is not,
+        # because a HEAD is not a pull.
         self.pull_cache_stale = 0
 
 
@@ -1370,8 +1372,8 @@ def run_proxy(listen_host, listen_port,
     LOG.info(
         'Proxy stopped. Pushed %d images'
         ' (%d failed). Pulled %d images'
-        ' (%d cache hits, %d misses, %d of those'
-        ' re-fetched as stale).',
+        ' (%d cache hits, %d misses, %d stale'
+        ' re-fetches).',
         state.images_processed,
         state.images_failed,
         state.images_pulled,
