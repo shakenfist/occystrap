@@ -10,19 +10,43 @@ tests and the pull-through functional test are still open. This
 document predates `PLAN-TEMPLATE.md`, so it does not carry the
 Prompt, Situation and Mission sections a new plan would.
 
+On 2026-12-02 this document was surveyed against the tree and
+several of its claims were found stale or wrong. They have been
+corrected in place rather than left for the next reader to trip
+over, and each correction below says what it previously claimed.
+The most consequential: the original design for cache invalidation
+compared the wrong two digests, and would have disabled the cache
+it was meant to validate.
+
 ## Known Issues
 
 ### CliRunner mix_stderr in tests
 
-Click 8.x defaults `CliRunner(mix_stderr=True)`, which mixes
-stderr (logging) into `result.output` and `result.stdout`. Tests
-that parse JSON from `result.stdout` after real (non-mocked) I/O
-will fail if the command produces log output. Fixed for
-`test_check_tar_source` by using `CliRunner(mix_stderr=False)`.
-Other JSON-parsing tests currently pass because they mock
-`PipelineBuilder` (suppressing real I/O), but any new test that
-exercises real I/O and parses JSON from stdout should use
-`mix_stderr=False`.
+Click 8.0 and 8.1 default `CliRunner(mix_stderr=True)`, which
+mixes stderr (logging) into `result.output` and `result.stdout`.
+Tests that parse JSON from `result.stdout` after real (non-mocked)
+I/O will fail if the command produces log output.
+
+**Corrected 2026-12-02.** This section previously said to pass
+`CliRunner(mix_stderr=False)`. Click 8.2 removed the `mix_stderr`
+parameter altogether -- stderr is separate by default -- so that
+advice raises `TypeError` on a current Click, and `pyproject.toml`
+pins only `click>=7.1.1`, which permits both. The repository's
+actual convention is a `_make_cli_runner()` helper that tries the
+keyword and falls back:
+
+```python
+def _make_cli_runner():
+    try:
+        return CliRunner(mix_stderr=False)
+    except TypeError:
+        return CliRunner()
+```
+
+See `occystrap/tests/test_check.py:22-31` and
+`occystrap/tests/test_quay.py:480-487`. Any new test that
+exercises real I/O and parses JSON from stdout should use that
+helper rather than constructing a `CliRunner` directly.
 
 ## Planned Work
 
@@ -30,93 +54,87 @@ exercises real I/O and parses JSON from stdout should use
 
 #### Design
 
-On a downstream cache hit, HEAD the upstream manifest to compare
-`Docker-Content-Digest`. If the digest differs, treat as a cache
-miss and re-fetch/re-filter/re-push.
+**Rewritten 2026-12-02. The original design did not work.** It
+said: "On a downstream cache hit, HEAD the upstream manifest to
+compare `Docker-Content-Digest`. If the digest differs, treat as a
+cache miss and re-fetch/re-filter/re-push."
+
+That compares two unrelated values. The downstream registry never
+holds the upstream bytes: `RegistryWriter` builds a fresh manifest
+dict and serialises it with
+`json.dumps(manifest, separators=(',', ':'))`
+(`occystrap/outputs/registry.py:539-550`), always as Docker
+manifest V2. So the downstream digest differs from the upstream
+digest whenever the upstream is OCI, whenever the upstream is
+multi-arch (resolved to a single platform by
+`occystrap/inputs/registry.py:171-261`), whenever a filter changes
+a layer or config digest, and in practice whenever upstream
+serialises its JSON differently. The check would have reported
+stale on effectively every request, re-fetching every image every
+time.
+
+The correct comparison is against **the upstream digest recorded
+when the cache was filled**. Capturing it means retaining
+`Docker-Content-Digest` in `occystrap/inputs/registry.py`, whose
+`get_manifest()` currently reads the response body and discards
+that header. For a multi-arch image the digest to keep is the
+index digest from the response to the tag, not the platform
+manifest fetched afterwards -- a later HEAD on the tag returns the
+index digest, so keeping the platform digest would compare two
+different things and report stale forever.
+
+The check must also cover `_handle_head_manifest`
+(`occystrap/proxy.py:1154-1205`), which this section did not
+previously mention. That handler serves downstream
+unconditionally, and a Docker client HEADs a manifest before
+pulling and stops if the digest matches what it already holds --
+so a GET-only freshness check never runs for the commonest case.
 
 New CLI option: `--upstream-check-interval N` (default 0 = check
 every request). When N > 0, skip the HEAD check if the last
 check for that repo:tag was < N seconds ago.
 
-#### Changes to `occystrap/proxy.py`
+#### Implementation notes
 
-**`_ProxyState.__init__`** -- add fields:
-```python
-self.upstream_check_interval = upstream_check_interval
-self.upstream_check_times = {}   # 'repo:tag' -> timestamp
-self.pull_cache_stale = 0        # stale cache stat
-```
+This section previously carried pseudo-code for
+`_ProxyState.__init__`, `_get_upstream_image`,
+`_upstream_manifest_url`, `_check_upstream_freshness` and a patch
+to `_handle_pull_manifest`. It was removed on 2026-12-02: it
+implemented the broken digest comparison described above, and it
+had drifted from the real signatures in `occystrap/proxy.py`.
 
-**New `_get_upstream_image(repo_name)`** -- create/cache
-`input_registry.Image` instances for upstream (mirrors
-`_get_downstream_image`). Needed for HEAD requests.
+Two constraints it did not anticipate:
 
-**New `_upstream_manifest_url(repo_name, tag)`** -- build
-upstream URL using same pattern as `_downstream_url` but with
-`self.state.upstream_uri`.
+* `occystrap/proxy.py` is 1400 lines against the 1500-line
+  `source-size-ratchet` threshold, and carries 9 of the 10
+  `LOG.info` calls `tools/check-log-levels.sh` permits. The
+  freshness logic does not fit there.
+* The upstream HEAD must send the same four manifest media types
+  `Image.get_manifest()` sends
+  (`occystrap/inputs/registry.py:191-199`). A narrower `Accept`
+  header can make a registry answer with a different manifest, and
+  so a different digest, producing a permanent false-stale on
+  every multi-arch image.
 
-**New `_check_upstream_freshness(repo_name, tag,
-downstream_digest)`**:
-1. Check interval: if last check < N seconds ago, return True
-   (still fresh)
-2. Create/get upstream Image via `_get_upstream_image()`
-3. HEAD upstream manifest URL
-4. Compare `Docker-Content-Digest` from upstream with
-   `downstream_digest`
-5. Update `upstream_check_times[repo:tag]` timestamp
-6. Return True if digests match (fresh), False if stale
-7. On upstream HEAD failure (exception): return True (assume
-   fresh -- don't break serving on upstream unavailability)
+#### Unit tests
 
-**Modify `_handle_pull_manifest`** -- after successful
-downstream GET (cache hit), before serving:
-```python
-# After: resp = downstream_img.request_url('GET', ...)
-downstream_digest = resp.headers.get(
-    'Docker-Content-Digest')
-if not self._check_upstream_freshness(
-        repo_name, tag, downstream_digest):
-    # Stale -- fall through to cache miss path
-    with self.state.lock:
-        self.state.pull_cache_stale += 1
-    pass  # don't return, continue to lock+refetch
-else:
-    # Fresh -- serve from cache
-    with self.state.lock:
-        self.state.pull_cache_hits += 1
-        self.state.images_pulled += 1
-    self._proxy_downstream_response(resp)
-    return
-```
-
-Same pattern for the double-check after lock acquisition.
-
-**`run_proxy()`** -- add `upstream_check_interval=0` parameter,
-pass to `_ProxyState`. Log `pull_cache_stale` at shutdown.
-
-#### Changes to `occystrap/main.py`
-
-Add to `proxy_cmd`:
-```python
-@click.option('--upstream-check-interval', default=0,
-              type=int,
-              help='Seconds between upstream freshness'
-              ' checks (0=always, default: 0)')
-```
-Pass to `run_proxy()`.
-
-#### Unit tests (in `test_proxy.py`)
+`occystrap/tests/test_proxy.py` is pinned at its exact current
+length by `tools/source-size-baseline`, so these tests cannot be
+added to it, as this section previously assumed.
 
 - **test_freshness_check_serves_when_fresh**: Downstream hit,
-  upstream HEAD returns same digest -> serve from cache
-- **test_freshness_check_refetches_when_stale**: Downstream
-  hit, upstream HEAD returns different digest -> re-fetch from
+  upstream HEAD returns the recorded digest -> serve from cache
+- **test_freshness_check_refetches_when_stale**: Downstream hit,
+  upstream HEAD returns a different digest -> re-fetch from
   upstream, increment `pull_cache_stale`
-- **test_freshness_check_interval_skips**: With interval=60,
-  second request within 60s skips upstream HEAD
+- **test_freshness_check_interval_skips**: With interval=60, a
+  second request within 60s skips the upstream HEAD
 - **test_freshness_check_upstream_failure_serves_cache**:
-  Upstream HEAD raises exception -> serve cached (graceful
-  degradation)
+  Upstream HEAD raises -> serve cached (graceful degradation)
+- **test_freshness_check_no_record_is_stale**: No recorded
+  upstream digest -> treated as stale
+- **test_head_manifest_does_not_serve_stale**: A HEAD whose
+  upstream digest has changed must not serve the downstream answer
 
 ### 2. Layer Cache Unit Tests
 
@@ -131,12 +149,25 @@ Pass to `run_proxy()`.
   `state.layer_cache` is None, verify `build_output` receives
   `layer_cache=None`.
 
-- **test_filters_hash_computed**: Push with filters set.
-  Verify `filters_hash` passed to `build_output` is a sha256
-  hex string (not 'none').
+- **test_filters_hash_computed**: Push with filters set **and a
+  layer cache configured**. Verify `filters_hash` passed to
+  `build_output` is a sha256 hex string (not 'none').
 
-- **test_filters_hash_none_without_filters**: Push without
-  filters. Verify `filters_hash='none'`.
+- **test_filters_hash_none_without_layer_cache**: Push with
+  filters set but **no** layer cache. Verify
+  `filters_hash='none'`.
+
+**Corrected 2026-12-02.** Those two tests previously read "push
+with filters set" and "push without filters", which gets the
+causation backwards: `_build_output_pipeline`
+(`occystrap/proxy.py:785-825`) leaves `filters_hash` as `'none'`
+unless `layer_cache is not None`, regardless of whether filters
+are set. The first test would have failed as written, and the
+second would have passed for the wrong reason. Note also that
+patching `occystrap.proxy.PipelineBuilder` wholesale -- as
+`TestBuildOutputPipeline` does -- replaces `_compute_filters_hash`
+with a mock, so a test asserting a real sha256 must patch only
+`build_output` or use `autospec`.
 
 - **test_layer_cache_shared_across_images**: Push two images.
   Verify both calls to `build_output` receive the same
@@ -231,7 +262,7 @@ Uses:
 5. Functional test file + tests
 6. Update documentation (ARCHITECTURE.md, AGENTS.md,
    README.md, command-reference.md,
-   PLANS-registry-proxy-future.md)
+   PLAN-registry-proxy-future.md)
 7. Run `pre-commit run --all-files`
 
 ## Verification
@@ -294,8 +325,23 @@ Possible future solutions to investigate:
 
 ### Multi-architecture support
 
-Both push and pull paths reject manifest lists (multi-arch
-images) with a 400 error. Supporting multi-arch would require:
+The **push** path rejects manifest lists (multi-arch images) with
+a 400 error (`occystrap/proxy.py:650-657`). The **pull** path does
+not: it has no such check, and
+`occystrap/inputs/registry.py:171-261` silently resolves a
+manifest list to the single platform matching the input's
+os/architecture/variant. This paragraph previously claimed the
+restriction applied to both paths; it was corrected on 2026-12-02.
+`docs/command-reference.md` makes the same false claim and has not
+yet been corrected.
+
+The pull path's silent resolution is arguably a bug in its own
+right -- a client asking the proxy for a multi-arch image gets a
+single-platform image without being told -- but deciding what the
+proxy should do instead *is* the multi-arch question below, so it
+is tracked there rather than separately.
+
+Supporting multi-arch would require:
 
 - Parsing manifest list to identify platform-specific manifests
 - Processing each platform manifest independently
