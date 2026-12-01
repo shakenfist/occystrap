@@ -1,0 +1,379 @@
+# Phase 1: Upstream freshness checking and layer cache proxy tests
+
+Part of [PLAN-registry-proxy-future.md](PLAN-registry-proxy-future.md).
+
+## Planning effort
+
+**High.** This phase turns on a design correction, not an
+implementation detail: the master plan's original design for
+freshness checking does not work, and the replacement has to reason
+about manifest regeneration, multi-arch index resolution and the
+`Accept` header's effect on which digest a registry returns. The
+master plan's own guidance puts registry protocol corners and
+caching behaviour at high effort.
+
+Review effort: the master plan specifies none. High is appropriate
+for the same reason.
+
+## Scope
+
+In scope:
+
+* Recording the upstream manifest digest when the pull-through
+  cache is filled, which requires exposing it from the registry
+  input.
+* A freshness check on downstream cache hits that compares a fresh
+  upstream digest against the recorded one, with graceful
+  degradation when upstream is unreachable.
+* `--upstream-check-interval` to rate-limit that check.
+* Covering **both** the GET and HEAD manifest handlers.
+* A `pull_cache_stale` statistic, reported at shutdown.
+* Unit tests for the above.
+* The six layer cache proxy unit tests from the master plan's item
+  2, with their specifications corrected (see Decision 7).
+* Documentation of the new option and behaviour in
+  `docs/command-reference.md` and `docs/internals.md`.
+
+Explicitly out of scope:
+
+* **The pull-through functional tests and the second CI registry**
+  (the master plan's item 3). That is phase 2.
+* **Multi-architecture support.** The proxy's push path rejects
+  manifest lists and will continue to. Tracked in
+  `PLAN-compatibility.md` Priority 3.
+* **containerd-snapshotter TLS / `--tls-cert`.** Still deferred,
+  unchanged, and recorded in the master plan.
+* **The pull path's silent platform resolution.** The survey found
+  a real behaviour/documentation mismatch here (see *What the
+  survey found*, item 6). It is a pre-existing bug, it is not made
+  worse by this phase, and fixing it means deciding what the proxy
+  should do with a manifest list on the pull path -- which is the
+  multi-arch question, already owned by `PLAN-compatibility.md`.
+  This phase files an issue and moves on.
+* **Persisting freshness state across proxy restarts.** See
+  Decision 2.
+
+## What the survey found
+
+A survey sub-agent verified every factual claim in the master
+plan's sections against the tree on `develop` at 3a2ef85. The
+master plan was written 2026-06-20 and registered 2026-12-01, and
+it is stale in ways that change the work. Findings, with
+references:
+
+1. **The freshness design is wrong, not merely stale.** The master
+   plan says to compare the upstream `Docker-Content-Digest`
+   against the digest returned by the downstream GET. Downstream
+   never holds the upstream bytes: `RegistryWriter` constructs a
+   fresh manifest dict and serialises it with
+   `json.dumps(manifest, separators=(',', ':'))`
+   (`occystrap/outputs/registry.py:539-550`), always with
+   `mediaType` set to Docker manifest V2. So the downstream digest
+   differs from the upstream digest whenever the upstream is OCI,
+   whenever the upstream is multi-arch (resolved to one platform by
+   `occystrap/inputs/registry.py:171-261`), whenever a filter
+   changes a layer or config digest, and in practice whenever
+   upstream serialises its JSON differently. The comparison would
+   report stale on effectively every request, re-fetching every
+   image every time and disabling the cache it was meant to
+   validate. **Corrected in the master plan at source.**
+
+2. **The master plan omits `_handle_head_manifest`, and that
+   omission would defeat the feature.** That handler
+   (`occystrap/proxy.py:1154-1205`) HEADs downstream and serves the
+   result with no upstream involvement -- its docstring says "Does
+   not trigger upstream fetch". A Docker client pulling an image it
+   already has HEADs the manifest first and stops if the digest
+   matches, so a GET-only freshness check never runs for the
+   commonest case. **Corrected in the master plan at source.**
+
+3. **The `mix_stderr` known issue is wrong as written.** It says to
+   use `CliRunner(mix_stderr=False)`; Click 8.2 removed the
+   parameter. The repository's actual convention is a
+   `_make_cli_runner()` helper that tries `mix_stderr=False` and
+   falls back on `TypeError`
+   (`occystrap/tests/test_check.py:22-31`,
+   `occystrap/tests/test_quay.py:480-487`). `pyproject.toml:30`
+   pins `click>=7.1.1` with no upper bound, so both behaviours are
+   permitted. **Corrected in the master plan at source.**
+
+4. **The claim that both push and pull reject manifest lists is
+   false for pull.** The push path does reject them
+   (`occystrap/proxy.py:650-657`, a 400). The pull path has no such
+   check; it resolves a list to a single platform silently.
+   **Corrected in the master plan at source.**
+
+5. **The size ratchet forbids the master plan's test placement.**
+   `tools/source-size-baseline` pins
+   `2085 occystrap/tests/test_proxy.py`, and the
+   `source-size-ratchet` pre-commit hook fails if a listed file
+   grows. `occystrap/tests/test_proxy.py` is exactly 2085 lines, so
+   not one of the master plan's new tests can be added to it.
+   `occystrap/proxy.py` is 1400 lines against a 1500-line
+   threshold, and has 9 `LOG.info` calls against the limit of 10
+   enforced by `tools/check-log-levels.sh`. See Decisions 4 and 5.
+
+6. **`filters_hash` is not computed from filters alone.**
+   `_build_output_pipeline` (`occystrap/proxy.py:785-825`) leaves
+   `filters_hash = 'none'` unless `layer_cache is not None`. The
+   master plan's `test_filters_hash_computed` ("push with filters
+   set, verify a sha256 hex string") would fail as specified, and
+   `test_filters_hash_none_without_filters` tests the wrong cause.
+   See Decision 7.
+
+7. **Items confirmed still open, as the master plan claims:** no
+   `upstream_check_interval`, `upstream_check_times`,
+   `pull_cache_stale`, `_get_upstream_image`,
+   `_upstream_manifest_url` or `_check_upstream_freshness` exist
+   anywhere; `--upstream-check-interval` is not in
+   `occystrap/main.py`; `TestLayerCacheProxy` and all six of its
+   named tests are absent, and the strings `layer_cache`,
+   `filters_hash` and `LayerCache` appear nowhere in
+   `occystrap/tests/test_proxy.py`;
+   `deploy/occystrap_ci/tests/test_pull_through.py` does not exist
+   and `.github/workflows/functional-tests.yml:176-178` starts only
+   the port-5000 registry.
+
+8. **Items confirmed shipped, as the master plan claims:**
+   `--layer-cache` exists as a global CLI option
+   (`occystrap/main.py:118`, read by `proxy_cmd` at
+   `occystrap/main.py:1169`), `_ProxyState.layer_cache` exists
+   (`occystrap/proxy.py:71`), and
+   `PipelineBuilder.build_output(self, uri_spec, image, tag,
+   layer_cache=None, filters_hash='none')`
+   (`occystrap/pipeline.py:135-136`) takes both kwargs.
+   `dockerpush://` does generate a self-signed certificate
+   (`occystrap/inputs/dockerpush.py:621-628`), so the deferred TLS
+   note is accurate.
+
+9. **A constraint the master plan could not have known.**
+   `Image.get_manifest()` (`occystrap/inputs/registry.py:171-261`)
+   discards the digest: it reads `r.json()` and never retains
+   `r.headers['Docker-Content-Digest']`. See Decision 3.
+
+The master plan's prose has been corrected at source for findings
+1, 2, 3 and 4 as part of this phase's planning commit, and its
+`index.md` row updated. A later step should not redo that.
+
+Two further changes made at source: the master plan referred to
+`PLANS-registry-proxy-future.md`, which does not exist, and its
+flat *Implementation Sequence* has been replaced by the Execution
+table the phase conventions require, since there was previously
+nowhere to record a phase's status or merge commit.
+
+## Decisions
+
+**1. Compare a fresh upstream digest against the upstream digest
+recorded when the cache was filled -- never against downstream's
+digest.**
+
+This is the correction to finding 1. The downstream manifest is a
+regenerated artefact and its digest carries no information about
+upstream. The only sound question is "has upstream's answer for
+this tag changed since we last processed it?", and answering it
+requires remembering upstream's previous answer.
+
+**2. That record lives in memory in `_ProxyState`, and an absent
+record means stale.**
+
+`_ProxyState` gains a single dict keyed `'repo:tag'` holding the
+recorded upstream digest and the timestamp of the last check. On a
+cache hit with no record -- which after a restart is every tag --
+the proxy cannot verify freshness, so it treats the entry as stale
+and re-fetches once, which both serves correct content and
+establishes the record.
+
+Two alternatives were considered and rejected. A persistent sidecar
+file would survive restarts, but it buys that with a new CLI
+option, a second on-disk format and its own schema-versioning and
+eviction questions, for a record that is cheap to rebuild.
+(`LayerCache` is not a candidate host: it is optional, and keyed by
+`(diffid, filters_hash)` for a different purpose with a different
+lifecycle.) Writing a marker tag such as
+`repo:upstream-sha256-<hex>` into the downstream registry would
+also persist, and needs no new state at all, but it pollutes the
+downstream tag list that `occystrap info` shows to users.
+
+The cost of the in-memory choice is one redundant re-fetch per
+`repo:tag` per proxy lifetime. The proxy is designed to be
+long-lived, which amortises that to nothing, and the layer cache
+makes the re-fetch cheap when it is configured.
+
+**This is the decision most likely to be argued with.** The
+counter-argument is that "absent means stale" makes a proxy restart
+briefly expensive for a registry holding many tags, and that
+"absent means fresh, then record" would be cheaper. We take the
+conservative direction deliberately: the entire point of the
+feature is to stop serving content whose freshness is unknown, and
+a mode that serves unverified content on exactly the request after
+a restart would be a surprising thing to have built on purpose. An
+operator who prefers the cheap behaviour already has
+`--upstream-check-interval` and can simply not enable checking.
+
+**3. Capture the upstream digest in `occystrap/inputs/registry.py`,
+not with a second request from the proxy.**
+
+The digest is already in the response that `get_manifest()` reads
+and throws away (finding 9). The alternative -- having
+`_pull_and_process` issue its own HEAD afterwards to learn the
+digest -- costs an extra round trip and is racy, because upstream
+can change between the GET and the HEAD, which would record a
+digest that never corresponded to what was cached. Fixing it at the
+source of the information is the correct fix, and `AGENTS.md`'s
+preference for fixing callers rather than papering over at the
+receiver points the same way.
+
+**For a multi-arch upstream the digest to record is the index
+digest from the first response, not the platform manifest's digest
+from the second.** `get_manifest()` fetches the tag, and if the
+answer is an index it then fetches the matching platform manifest
+by digest (`occystrap/inputs/registry.py:225-251`). A later HEAD on
+the *tag* returns the index digest, so recording the platform
+digest would compare two different things and report stale forever.
+
+**4. The freshness logic goes in a new module,
+`occystrap/proxy_freshness.py`.**
+
+`occystrap/proxy.py` is 1400 lines against the ratchet's 1500-line
+threshold and carries 9 of the 10 permitted `LOG.info` calls, so
+this feature does not fit there. The baseline file's own header
+says that raising an entry is "a deliberate hand edit ... say in
+the pull request description why the file should grow rather than
+split", which is an invitation to justify splitting instead. The
+freshness checker is a genuinely separable concern with a narrow
+interface -- given a repo, a tag and the proxy state, say whether
+the cache is fresh -- so splitting is the better answer on its
+merits as well as the one the tooling wants. `proxy.py` keeps only
+the call sites.
+
+**5. New tests go in new modules, not in
+`occystrap/tests/test_proxy.py`.**
+
+Forced by finding 5: that file is pinned at its exact current
+length. Freshness tests go in
+`occystrap/tests/test_proxy_freshness.py` and the layer cache proxy
+tests in `occystrap/tests/test_proxy_layer_cache.py`. Two modules
+rather than one because they share no fixtures and test different
+subjects; both will need the module-level helpers from
+`test_proxy.py`, which should be imported rather than copied.
+
+**6. The check covers GET and HEAD manifest handlers, and
+`--upstream-check-interval` keeps the master plan's name and
+default of 0 (check every request).**
+
+Finding 2 makes HEAD coverage a correctness requirement rather than
+a nicety. Both handlers consult the same checker and the same
+state, so the interval applies to the pair of them -- a HEAD
+followed immediately by a GET performs one upstream check, not two.
+
+**7. The layer cache test specifications are rewritten.**
+
+Per finding 6, `filters_hash` depends on the layer cache being
+configured, not on filters being set. The corrected set is:
+
+* `filters_hash` is a sha256 hex string when **both** a layer cache
+  and filters are configured.
+* `filters_hash` is `'none'` when no layer cache is configured,
+  **even with filters set** -- this is the behaviour the master
+  plan got backwards, and it is worth a test precisely because it
+  is surprising.
+* `filters_hash` is still computed (not `'none'`) with a layer
+  cache and no filters, since the hash covers the compression type
+  as well as the filter list.
+
+Note for the implementer: the existing proxy tests patch
+`occystrap.proxy.PipelineBuilder` wholesale
+(`occystrap/tests/test_proxy.py:1843`), which also replaces
+`PipelineBuilder._compute_filters_hash` with a mock. A test
+asserting a real sha256 must therefore either patch only
+`build_output` or use `autospec`. The master plan did not account
+for this.
+
+**8. Upstream unreachable means serve the cache.**
+
+An upstream outage must not take the proxy's cached content with
+it. A failed upstream HEAD is logged and treated as fresh. The log
+call must be `LOG.warning`, not `LOG.info`: `proxy.py`'s INFO
+budget is nearly exhausted, and under
+`PLAN-structured-logging.md`'s rule INFO means milestones, which a
+degraded-path warning is not.
+
+## Step plan
+
+| Step | Effort | Model | Isolation | Brief for sub-agent |
+|------|--------|-------|-----------|---------------------|
+| 1 | high | opus | none | Expose the upstream manifest digest from the registry **input** element. In `occystrap/inputs/registry.py`, `get_manifest()` (lines 171-261) fetches the tag's manifest and discards `r.headers['Docker-Content-Digest']`. Add `self._manifest_digest = None` beside `self._manifest = None` (line 80), clear it in the method that clears `_manifest` (lines 86-87), set it from the **first** response `r` (around line 197, before the media-type branching) and expose it as a read-only `manifest_digest` property. Critically: do **not** overwrite it from `r2` in the manifest-list branch (lines 225-251) -- for a multi-arch image the digest that a later HEAD on the tag returns is the index digest from `r`, and recording the platform manifest's digest instead would make every later freshness comparison fail. Fall back to `None` when the header is absent (some registries omit it); callers must treat `None` as "cannot verify". Add unit tests in a new `occystrap/tests/test_registry_input_digest.py` covering: single-arch manifest records the header; manifest list records the index digest and not the platform digest; a missing header yields `None`; the cache-clearing method resets it. Mirror the mocking style of the existing registry input tests. Do not touch `occystrap/tests/test_proxy.py` -- it is length-pinned by `tools/source-size-baseline`. Commit subject: `Expose upstream manifest digest from registry input.` |
+| 2 | high | opus | none | Write the new module `occystrap/proxy_freshness.py` containing a `FreshnessChecker` class, with no edits to `occystrap/proxy.py` in this step. It holds the per-tag record (`'repo:tag'` -> recorded upstream digest plus last-check timestamp) and the check interval, guards its own state with its own `threading.Lock` (do not reuse `_ProxyState.lock`; the checker must be independently testable), and offers: `record(repo, tag, digest)` to store the upstream digest observed at fill time; `is_fresh(repo, tag, upstream_head_fn)` returning True/False; and a `stale_count` for statistics. Semantics, all from the plan's Decisions: an absent record returns False (stale) -- see Decision 2; when the interval is non-zero and the last check was less than that many seconds ago, return True without calling `upstream_head_fn`; a recorded digest of `None` (registry omitted the header) returns False; if `upstream_head_fn` raises, log with `LOG.warning` and return True (Decision 8); on a real comparison, update the timestamp whether or not the digests matched. `upstream_head_fn` is injected rather than built here so the module stays free of HTTP concerns and the tests need no network. Use `shakenfist_utilities.logs` as the other modules do, single quotes, double-quoted docstrings, 120 columns. No `LOG.info` calls at all in this module. Commit subject: `Add upstream freshness checker for the registry proxy.` |
+| 3 | high | opus | none | Wire the checker into `occystrap/proxy.py`. (a) `_ProxyState.__init__` (lines 68-76) gains an `upstream_check_interval=0` parameter, constructs a `FreshnessChecker`, and gains a `pull_cache_stale = 0` counter beside the existing counters at lines 147-149. (b) `_pull_and_process` (lines 940-969) must record the upstream digest **after** the pipeline has run successfully, reading `upstream_input.manifest_digest` from step 1 -- recording before would record a digest for content that may have failed to cache. (c) `_handle_pull_manifest` (lines 993-1115): on each of the two downstream cache-hit branches (the unlocked check at lines 1038-1054 and the double-check inside `pull_lock` at lines 1058-1072), consult the checker before serving. Fresh means serve exactly as now. Stale means increment `pull_cache_stale` and fall through to the miss path instead of returning -- note the current hit branch `return`s from inside a `try`, so this needs restructuring rather than an inserted `if`; be careful that the unlocked branch falling through still acquires `pull_lock`, and that the locked branch's fall-through proceeds to the existing fetch block. (d) `_handle_head_manifest` (lines 1154-1205) gets the same check on its downstream hit; when stale it must not serve the downstream answer -- re-process via the same path the GET handler uses, then HEAD downstream again. This is the correctness requirement from Decision 6; a stale HEAD defeats the whole feature. (e) The upstream HEAD function passed to the checker must send the **same four-type `Accept` header** `get_manifest()` uses (`occystrap/inputs/registry.py:191-199`: Docker V2, Docker list V2, OCI manifest, OCI index). If it sends the narrower two-type header that `_handle_pull_manifest` uses for downstream, a registry may answer with a different manifest and a different digest, producing a permanent false-stale on every multi-arch image. (f) `run_proxy` (lines 1257-1264) gains `upstream_check_interval=0`, passes it through, and its shutdown log (lines 1380-1387) reports the stale count -- extend the existing single log call rather than adding one, as the file has 9 of 10 permitted `LOG.info` calls. Do not let `proxy.py` exceed 1500 lines; if it would, move more logic into `proxy_freshness.py`. Commit subject: `Check upstream freshness on proxy cache hits.` |
+| 4 | medium | sonnet | none | Add the CLI option. In `occystrap/main.py`, `proxy_cmd` (lines 1092-1195) gains `@click.option('--upstream-check-interval', default=0, type=int, help=...)` alongside the existing `--upstream*` options, the parameter is added to the function signature, and it is passed to `run_proxy`. Help text should say that 0 checks on every request and that the option has no effect without `--upstream`. Note that `--insecure` and `--layer-cache` are **global** options on `cli`, not proxy options, so do not add anything near those. Follow the existing option ordering and help-string style in that command. Commit subject: `Add --upstream-check-interval to the proxy command.` |
+| 5 | medium | sonnet | none | Write `occystrap/tests/test_proxy_freshness.py`. Two groups. First, direct unit tests of `FreshnessChecker` from `occystrap/proxy_freshness.py` with a stub `upstream_head_fn`, covering every rule in step 2's brief: absent record is stale; matching digest is fresh; differing digest is stale; a second call inside a non-zero interval skips the stub entirely (assert the call count); a raising stub yields fresh and increments nothing; a recorded `None` is stale. Second, handler-level tests through the proxy, reusing the module-level helpers in `occystrap/tests/test_proxy.py` by importing them (`_start_test_proxy`, `_no_proxy_session`, `_make_test_image`, `_upload_blob`) rather than copying -- read `occystrap/tests/test_proxy.py:30-140` and `TestPullThrough` at line 1290 for the established pattern, which patches `occystrap.proxy.input_registry.Image` and sets `mock_resp.headers` including `Docker-Content-Digest`. Cover: a GET cache hit with a matching upstream digest serves from cache; a differing digest re-fetches and increments `pull_cache_stale`; **a HEAD with a differing upstream digest does not serve the stale downstream answer**; an upstream HEAD raising serves the cache. Use plain `unittest.TestCase` as `test_proxy.py` does, not testtools. `occystrap/tests/test_proxy.py` is length-pinned and must not be edited. Commit subject: `Add unit tests for proxy upstream freshness checking.` |
+| 6 | medium | sonnet | none | Write `occystrap/tests/test_proxy_layer_cache.py`, implementing the master plan's item 2 with the specifications corrected by Decision 7 -- read that decision before starting, because three of the master plan's six tests are wrong as written. Cover: `build_output` receives a non-None `layer_cache` when `_ProxyState.layer_cache` is set; it receives `layer_cache=None` when it is not; `filters_hash` is a sha256 hex string when a layer cache **and** filters are both configured; `filters_hash` is `'none'` when no layer cache is configured **even with filters set**; `filters_hash` is computed (not `'none'`) with a layer cache and no filters; two pushed images receive the same `LayerCache` instance; and the pull-through path passes the layer cache too. The subject is `_build_output_pipeline` at `occystrap/proxy.py:785-825`. Mirror `TestBuildOutputPipeline` (`occystrap/tests/test_proxy.py:1843`) for the push-path mechanics, capturing kwargs via `mock_builder.build_output.call_args.kwargs`. Important: that class patches `occystrap.proxy.PipelineBuilder` wholesale, which also mocks `_compute_filters_hash`, so any test asserting a real sha256 must patch only `build_output` or use `autospec` -- Decision 7 explains this. Import shared helpers from `occystrap/tests/test_proxy.py`; do not edit that file. Commit subject: `Add unit tests for proxy layer cache wiring.` |
+| 7 | medium | sonnet | none | Documentation. In `docs/command-reference.md`, add `--upstream-check-interval` to the `proxy` options table (lines 163-172) and describe freshness checking in the behaviour list (lines 185-205), including that an unreachable upstream serves cached content and that a proxy restart causes one re-fetch per tag. While there, fix the false statement at line 187 that manifest lists are rejected: that is true of the push path only, and the pull path resolves a list to a single platform silently (survey finding 4). In `docs/internals.md`, extend the proxy section (from line 235, pull-through at line 328) with how freshness works and why the comparison is against the recorded upstream digest rather than the downstream one -- the regenerated-manifest reasoning in *What the survey found* item 1 is the thing a future reader most needs. Mention the new `occystrap/proxy_freshness.py` module. Per this repository's documentation policy, `README.md` and `AGENTS.md` should **not** change (no new convention, no new command), and `ARCHITECTURE.md` gets at most a one-line component-inventory entry for the new module -- judge whether even that is warranted. Commit subject: `Document proxy upstream freshness checking.` |
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|------|------------|
+| The `Accept` header mismatch (step 3e) silently produces a permanent false-stale on multi-arch images, re-fetching every request. This is the most likely way to ship a broken feature that still passes naive tests. | Step 5's handler tests must include a manifest-list case where the upstream HEAD returns the index digest. The management session checks, by reading step 3's diff, that the HEAD call sends all four media types -- not by trusting the sub-agent's summary. |
+| Recording the platform manifest digest instead of the index digest in step 1 has the same effect and is an easy mistake. | Step 1's brief names it explicitly, and its unit tests assert that a manifest list records the index digest **and not** the platform digest. Management session re-reads the assertion rather than the summary. |
+| Restructuring the two cache-hit branches of `_handle_pull_manifest` (step 3c) could break the locking, letting two threads fetch the same tag, or deadlock by re-acquiring `pull_lock`. | Step 3 is opus at high effort for this reason. `TestConcurrentManifests` (`occystrap/tests/test_proxy.py:909`) already exercises the concurrency and must still pass; the management session runs `tox -epy3` and reads the lock structure in the diff. |
+| `occystrap/proxy.py` crosses the 1500-line ratchet threshold, forcing an unplanned hand edit to `tools/source-size-baseline`. | Decision 4 moves the bulk of the logic out of `proxy.py` to begin with; step 3's brief caps the file and says to move more into `proxy_freshness.py` if needed. `pre-commit run --all-files` catches it either way, before the commit. |
+| The HEAD re-processing path (step 3d) duplicates the GET handler's fetch logic, producing two copies of the lock-and-fetch sequence that later drift apart. | Step 3 should factor the shared sequence into one helper used by both handlers. The management session rejects the step if it reads as copy-paste. |
+| Treating an absent record as stale makes a restart expensive for a proxy serving many tags, and someone will object. | Documented in step 7 as a known behaviour, with the reasoning in Decision 2, and `--upstream-check-interval` offers the escape. Revisit with real numbers rather than pre-emptively. |
+
+## Definition of done
+
+Falsifiable items:
+
+* [ ] `pre-commit run --all-files` passes, which includes
+      `source-size-ratchet`, `check-log-levels`, `tox -eflake8` and
+      `tox -epy3`.
+* [ ] `occystrap/tests/test_proxy.py` is unchanged and still
+      exactly 2085 lines; `tools/source-size-baseline` is
+      unmodified. Verify with
+      `git diff --stat develop -- occystrap/tests/test_proxy.py
+      tools/source-size-baseline` producing no output, and
+      `wc -l occystrap/tests/test_proxy.py` reporting 2085.
+* [ ] `wc -l occystrap/proxy.py` reports fewer than 1500 lines.
+* [ ] `grep -c 'LOG\.info(' occystrap/proxy.py` reports no more
+      than 10, and `grep -c 'LOG\.info(' occystrap/proxy_freshness.py`
+      reports 0.
+* [ ] `occystrap proxy --help` lists `--upstream-check-interval`.
+* [ ] The upstream HEAD issued by the freshness check sends all
+      four manifest media types. Verify with
+      `grep -n 'MEDIA_TYPE' occystrap/proxy.py` at the freshness
+      call site and by reading the assertion in the multi-arch
+      handler test.
+* [ ] A test exists that fails if `_handle_head_manifest` serves a
+      downstream answer whose upstream digest has changed. Verify
+      by inverting the staleness condition in the handler and
+      confirming that specific test fails.
+* [ ] A test exists asserting `filters_hash == 'none'` when filters
+      are set but no layer cache is configured.
+* [ ] `docs/command-reference.md` no longer claims that the pull
+      path rejects manifest lists.
+* [ ] No fact about freshness behaviour is stated differently in
+      `docs/command-reference.md` and `docs/internals.md`.
+* [ ] An issue exists for the pull path's silent platform
+      resolution, referenced from the master plan's deferred work.
+
+The two inversion checks above are deliberate: a test that passes
+whether or not the code works is the specific failure mode this
+phase is most exposed to, because the feature's visible symptom
+(an image is served) is identical in the working and broken cases.
+Consider running the `mutation-check` skill over steps 3 and 5
+rather than relying on the inversions alone.
+
+## Back brief
+
+Before executing any step, back brief the operator on the
+understanding of this plan and how the intended work aligns with
+it.
+
+**Gate before step 3.** Steps 1 and 2 are additive and cheap to
+redo. Step 3 restructures the locking in `_handle_pull_manifest`
+and adds a re-processing path to `_handle_head_manifest`, which is
+cheap to propose and expensive to redo once steps 4 to 7 are built
+on it. Agree the shape of the shared fetch helper and the two
+handlers' control flow with the operator before editing, rather
+than after.

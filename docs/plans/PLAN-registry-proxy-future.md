@@ -1,6 +1,6 @@
 # Registry Proxy: Future Work and Known Issues
 
-Status: Proposed. Written 2026-06-20 as the follow-up list for
+Status: In progress. Written 2026-06-20 as the follow-up list for
 [PLAN-registry-proxy.md](PLAN-registry-proxy.md), and left in the
 repository root until 2026-12-01, when it was moved here and
 registered. The pull-through proxy and `--layer-cache` have since
@@ -8,7 +8,8 @@ shipped, and the `mix_stderr` known issue has been handled in the
 tests, but HEAD-based cache invalidation, the layer cache unit
 tests and the pull-through functional test are still open. This
 document predates `PLAN-TEMPLATE.md`, so it does not carry the
-Prompt, Situation and Mission sections a new plan would.
+Prompt, Situation and Mission sections a new plan would; it has
+since acquired the Execution table those conventions require.
 
 On 2026-12-02 this document was surveyed against the tree and
 several of its claims were found stale or wrong. They have been
@@ -90,11 +91,20 @@ unconditionally, and a Docker client HEADs a manifest before
 pulling and stops if the digest matches what it already holds --
 so a GET-only freshness check never runs for the commonest case.
 
+The full design -- where the freshness state lives, and why an
+absent record is treated as stale -- is in phase 1:
+[PLAN-registry-proxy-future-phase-01-freshness.md](PLAN-registry-proxy-future-phase-01-freshness.md).
+
 New CLI option: `--upstream-check-interval N` (default 0 = check
 every request). When N > 0, skip the HEAD check if the last
 check for that repo:tag was < N seconds ago.
 
 #### Implementation notes
+
+The implementation, including the restructuring the two cache-hit
+branches of `_handle_pull_manifest` need and the re-processing path
+`_handle_head_manifest` needs, is planned in phase 1:
+[PLAN-registry-proxy-future-phase-01-freshness.md](PLAN-registry-proxy-future-phase-01-freshness.md).
 
 This section previously carried pseudo-code for
 `_ProxyState.__init__`, `_get_upstream_image`,
@@ -244,34 +254,50 @@ Uses:
 
 | File | Changes |
 |------|---------|
-| `occystrap/proxy.py` | Freshness check, upstream Image cache, check interval, stats |
+| `occystrap/inputs/registry.py` | Retain and expose the upstream manifest digest |
+| `occystrap/proxy_freshness.py` | New: the freshness checker and its state |
+| `occystrap/proxy.py` | Call sites in both manifest handlers, state, stats |
 | `occystrap/main.py` | `--upstream-check-interval` option |
-| `occystrap/tests/test_proxy.py` | Freshness tests, layer cache tests |
+| `occystrap/tests/test_registry_input_digest.py` | New: digest capture tests |
+| `occystrap/tests/test_proxy_freshness.py` | New: freshness tests |
+| `occystrap/tests/test_proxy_layer_cache.py` | New: layer cache wiring tests |
 | `deploy/occystrap_ci/tests/test_pull_through.py` | New: functional pull-through tests |
 | `.github/workflows/functional-tests.yml` | Add second registry on port 5001 |
+| `docs/command-reference.md`, `docs/internals.md` | Document freshness; fix the manifest-list claim |
 
-## Implementation Sequence
+`occystrap/tests/test_proxy.py` is deliberately absent from that
+list: `tools/source-size-baseline` pins it at its exact current
+length, so new tests go in new modules.
 
-1. Cache invalidation: `_ProxyState` fields,
-   `_get_upstream_image`, `_upstream_manifest_url`,
-   `_check_upstream_freshness`, modify
-   `_handle_pull_manifest`, CLI option, `run_proxy` param
-2. Cache invalidation unit tests
-3. Layer cache unit tests
-4. CI workflow change (add second registry)
-5. Functional test file + tests
-6. Update documentation (ARCHITECTURE.md, AGENTS.md,
-   README.md, command-reference.md,
-   PLAN-registry-proxy-future.md)
-7. Run `pre-commit run --all-files`
+## Execution
+
+| Phase | Plan | Status | Merged |
+|-------|------|--------|--------|
+| 1. Upstream freshness and layer cache tests | PLAN-registry-proxy-future-phase-01-freshness.md | In progress | |
+| 2. Pull-through functional tests | - | Not started | |
+| 3. Push audit | - | Not started | |
+
+Phase 1 covers the cache invalidation work of *Planned Work* item 1
+together with the unit tests of item 2, which share the test
+modules the size ratchet forces them into. Phase 2 covers item 3:
+the second CI registry and
+`deploy/occystrap_ci/tests/test_pull_through.py`. Phase 3 runs
+`PUSH-AUDIT.md` over the accumulated diff of both, per the
+push-audit phase convention in `PLAN-TEMPLATE.md`.
+
+This table replaced a flat implementation sequence on 2026-12-02.
+The plan predates `PLAN-TEMPLATE.md` and had no phase structure, so
+there was nowhere to record a phase's status, nor the merge commit
+the push-audit phase needs to know what to audit.
 
 ## Verification
 
 ```bash
 # Unit tests
-tox -epy3 -- test_proxy
+tox -epy3
 
-# All pre-commit hooks
+# All pre-commit hooks, including the source size ratchet and the
+# log level check
 pre-commit run --all-files
 
 # Functional tests (CI only, requires Docker + two registries)
