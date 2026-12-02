@@ -79,6 +79,7 @@ class Image(ImageInput, util.ThreadSafeClientMixin):
         # Cached manifest and config
         self._manifest = None
         self._manifest_media_type = None
+        self._manifest_digest = None
         self._config = None
         self._config_bytes = None
 
@@ -86,6 +87,7 @@ class Image(ImageInput, util.ThreadSafeClientMixin):
         """Clear cached manifest so the next get_manifest() re-fetches."""
         self._manifest = None
         self._manifest_media_type = None
+        self._manifest_digest = None
 
     @property
     def image(self):
@@ -96,6 +98,24 @@ class Image(ImageInput, util.ThreadSafeClientMixin):
     def tag(self):
         """Return the image tag."""
         return self._tag
+
+    @property
+    def manifest_digest(self):
+        """Return the registry's digest for this tag's manifest.
+
+        This is the digest the registry reported for the
+        manifest fetched by tag, which for a multi-architecture
+        image is the digest of the index and not of the
+        platform specific manifest resolved from it. A later
+        request for the same tag can be compared against it to
+        tell whether the registry's answer has changed.
+
+        None until get_manifest() has run, and also when the
+        registry omitted the Docker-Content-Digest header, in
+        which case callers cannot verify anything and should
+        treat it as unknown.
+        """
+        return self._manifest_digest
 
     def request_url(self, method, url, headers=None,
                     data=None, stream=False):
@@ -194,6 +214,14 @@ class Image(ImageInput, util.ThreadSafeClientMixin):
                     constants.MEDIA_TYPE_OCI_MANIFEST,
                     constants.MEDIA_TYPE_OCI_INDEX)
             })
+
+        # Record the digest the registry reports for the tag
+        # itself. For a manifest list this is the index's
+        # digest, and it must not be replaced by the platform
+        # manifest's digest below, because a later request for
+        # the tag returns the index digest again.
+        self._manifest_digest = r.headers.get(
+            'Docker-Content-Digest')
 
         content_type = r.headers['Content-Type']
 

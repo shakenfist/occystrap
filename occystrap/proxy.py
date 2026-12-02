@@ -43,15 +43,17 @@ from occystrap.inputs.base import ImageInput
 from occystrap.inputs import registry as input_registry
 from occystrap.layer_cache import LayerCache
 from occystrap.pipeline import PipelineBuilder
+from occystrap.proxy_freshness import (
+    FreshCacheReadMixin, FreshnessChecker,
+    UpstreamManifestProbe)
+from occystrap.proxy_paths import V2PathMixin
 from occystrap.util import (
-    APIException, SafeHeaderMixin,
-    sanitize_header_value)
+    SafeHeaderMixin, sanitize_header_value)
 
 
 LOG = logs.setup_console(__name__)
 
 COPY_BUFSIZE = 1024 * 1024  # 1MB chunks
-
 
 DEFAULT_MAX_CONCURRENT = 4
 
@@ -73,7 +75,8 @@ class _ProxyState:
                  max_concurrent=DEFAULT_MAX_CONCURRENT,
                  upstream_uri=None,
                  upstream_username=None,
-                 upstream_password=None):
+                 upstream_password=None,
+                 upstream_check_interval=0):
         self.temp_dir = temp_dir
         self.downstream_uri = downstream_uri
         self.filter_strs = filter_strs or []
@@ -84,6 +87,16 @@ class _ProxyState:
         self.upstream_uri = upstream_uri
         self.upstream_username = upstream_username
         self.upstream_password = upstream_password
+
+        # Remembers the digest upstream reported for
+        # each tag when it was cached downstream, so
+        # that a later request can ask whether
+        # upstream's answer has changed since, plus
+        # the probe which asks upstream that.
+        self.freshness = FreshnessChecker(
+            upstream_check_interval)
+        self._upstream_probe = None
+        self._upstream_probe_lock = threading.Lock()
 
         # In-progress uploads: uuid -> {path, offset}
         self.uploads = {}
@@ -147,6 +160,52 @@ class _ProxyState:
         self.images_pulled = 0
         self.pull_cache_hits = 0
         self.pull_cache_misses = 0
+        # Cached tags which upstream had changed, and
+        # which were therefore fetched again. Counted
+        # once per re-fetch, by both manifest handlers.
+        # A GET's re-fetch is counted by
+        # pull_cache_misses as well; a HEAD's is not,
+        # because a HEAD is not a pull.
+        self.pull_cache_stale = 0
+
+    @property
+    def upstream_probe(self):
+        """The callable which asks upstream for a
+        tag's current manifest digest.
+
+        None when there is no upstream: without
+        `--upstream` no pull handler reaches a probe,
+        and building one anyway would cost an httpx
+        client and a thread pool per proxy for nothing.
+
+        Built on first use rather than in __init__ so
+        that the scheme is read from ctx.obj at the
+        point of use, which is what
+        _get_downstream_image(), _downstream_url() and
+        _pull_and_process() all do. Constructing it
+        eagerly took the scheme from a ctx.obj a caller
+        may not have populated yet.
+        """
+        if not self.upstream_uri:
+            return None
+        with self._upstream_probe_lock:
+            if self._upstream_probe is None:
+                ctx_obj = (
+                    self.ctx.obj
+                    if self.ctx and self.ctx.obj else {})
+                self._upstream_probe = (
+                    UpstreamManifestProbe(
+                        self.upstream_uri,
+                        username=self.upstream_username,
+                        password=self.upstream_password,
+                        secure=(not ctx_obj.get(
+                            'INSECURE', False))))
+            return self._upstream_probe
+
+    @upstream_probe.setter
+    def upstream_probe(self, probe):
+        with self._upstream_probe_lock:
+            self._upstream_probe = probe
 
 
 class _ProxyInput(ImageInput):
@@ -306,6 +365,8 @@ class _ProxyInput(ImageInput):
 
 class ProxyRegistryHandler(
         SafeHeaderMixin,
+        FreshCacheReadMixin,
+        V2PathMixin,
         http.server.BaseHTTPRequestHandler):
     """HTTP handler implementing the Docker Registry V2
     push-path endpoints for the proxy.
@@ -640,6 +701,15 @@ class ProxyRegistryHandler(
         # Path: /v2/{name}/manifests/{tag}
         repo_name, tag = \
             self._parse_manifest_path(path)
+        if repo_name is None:
+            # A path the registry grammar rejects names
+            # no repository, so there is nowhere to put
+            # the manifest. Answering 400 here is what
+            # stops the pipeline pushing it somewhere
+            # else and telling the client 201.
+            self.send_response(400)
+            self.end_headers()
+            return
 
         LOG.info(
             'Received manifest for %s:%s'
@@ -752,35 +822,6 @@ class ProxyRegistryHandler(
         else:
             self.send_response(500)
             self.end_headers()
-
-    def _parse_v2_path(self, path, separator):
-        """Extract repository name and reference from
-        a V2 API path.
-
-        Strips /v2/ prefix and splits on separator
-        (e.g. '/manifests/' or '/blobs/'). Returns
-        (repo_name, reference) or ('unknown', 'unknown')
-        if the path doesn't match.
-        """
-        rest = path
-        if rest.startswith('/v2/'):
-            rest = rest[4:]
-
-        parts = rest.split(separator)
-        if len(parts) != 2:
-            return ('unknown', 'unknown')
-
-        return (parts[0], parts[1])
-
-    def _parse_manifest_path(self, path):
-        """Extract repository name and tag from
-        manifest path.
-
-        Path format: /v2/{name}/manifests/{tag}
-        where {name} can contain slashes.
-        """
-        return self._parse_v2_path(
-            path, '/manifests/')
 
     def _build_output_pipeline(self, repo_name, tag):
         """Build the output pipeline (filters + writer)
@@ -968,6 +1009,15 @@ class ProxyRegistryHandler(
             repo_name, tag)
         self._run_pipeline(upstream_input, output)
 
+        # Remember what upstream answered with, now
+        # that the result of it is cached downstream.
+        # Recording before the pipeline ran would
+        # claim a tag was cached when the caching may
+        # yet have failed.
+        self.state.freshness.record(
+            repo_name, tag,
+            upstream_input.manifest_digest)
+
     def _forward_headers(self, resp):
         """Copy registry response headers (Content-Type,
         Content-Length, Docker-Content-Digest) to the
@@ -994,12 +1044,22 @@ class ProxyRegistryHandler(
         """Handle GET /v2/{name}/manifests/{ref} for
         pull-through.
 
-        Checks downstream (cache). On miss, fetches
-        from upstream, filters, pushes to downstream,
-        then serves from downstream.
+        Checks downstream (cache). On a miss, or on a
+        hit which upstream has changed since it was
+        cached, fetches from upstream, filters, pushes
+        to downstream, then serves from downstream.
         """
         repo_name, tag = (
             self._parse_manifest_path(path))
+        if repo_name is None:
+            # Answered before anything is asked of
+            # downstream or upstream: a rejected path
+            # must not spend a --concurrency slot or an
+            # upstream round trip.
+            self.send_response(404)
+            self.end_headers()
+            return
+
         # Push-only mode: answer post-push verification from the
         # session cache, otherwise 404. With pull-through we never
         # consult the cache (it holds the unfiltered pushed bytes).
@@ -1026,103 +1086,53 @@ class ProxyRegistryHandler(
             self.end_headers()
             return
 
-        downstream_img = (
-            self._get_downstream_image(repo_name))
-        manifest_url = (
-            self._downstream_manifest_url(
-                repo_name, tag))
-        accept = ','.join([
-            constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
-            constants.MEDIA_TYPE_OCI_MANIFEST])
-
-        # Check downstream cache
         try:
-            resp = downstream_img.request_url(
-                'GET', manifest_url,
-                headers={'Accept': accept})
-            # Cache hit
-            with self.state.lock:
-                self.state.pull_cache_hits += 1
-                self.state.images_pulled += 1
-            self._proxy_downstream_response(resp)
-            return
-        except APIException as e:
-            if e.args[3] != 404:
-                raise
-            # 404 means cache miss — fall through
+            resp, verdict = (
+                self._fresh_downstream_response(
+                    repo_name, tag, 'GET',
+                    fetch_on_miss=True))
+        except Exception as e:
+            # The HEAD handler has always guarded this
+            # call and the GET path needs it for the
+            # same reason: a non-404 failure from
+            # either downstream probe, or a bad
+            # freshness record, would otherwise leave
+            # do_GET for ThreadingHTTPServer to render
+            # as a dropped connection instead of the
+            # 502 below, with nothing counted in
+            # images_failed.
+            LOG.warning(
+                'GET of %s:%s failed, answering 502:'
+                ' %s', repo_name, tag, e)
+            resp, verdict = None, 'failed'
 
-        # Cache miss — acquire per-image lock to
-        # prevent duplicate upstream fetches.
-        pull_lock = self._get_pull_lock(
-            repo_name, tag)
-        with pull_lock:
-            # Double-check after acquiring lock
-            try:
-                resp = downstream_img.request_url(
-                    'GET', manifest_url,
-                    headers={'Accept': accept})
-                with self.state.lock:
-                    self.state.pull_cache_hits += 1
-                    self.state.images_pulled += 1
-                self._proxy_downstream_response(resp)
-                return
-            except APIException as e:
-                if e.args[3] != 404:
-                    raise
-                # 404 means cache miss — fall through
-
-            # Fetch from upstream, filter, push
-            # downstream.
-            self.state.processing_semaphore.acquire()
+        if verdict == 'stale':
             with self.state.lock:
-                self.state.active_processing += 1
-            try:
-                self._pull_and_process(
-                    repo_name, tag)
-                with self.state.lock:
-                    self.state.pull_cache_misses += 1
-                    self.state.images_pulled += 1
-            except Exception as e:
+                self.state.pull_cache_stale += 1
+
+        if resp is None:
+            # A 502 is always a failure of this request,
+            # whether the fetch raised or whether it
+            # reported success and downstream then could
+            # not be read. Counting only the first left
+            # an operator with a shutdown summary which
+            # disagreed with what clients saw.
+            if verdict in ('failed', 'unreadable'):
                 with self.state.lock:
                     self.state.images_failed += 1
-                LOG.error(
-                    'Pull-through failed for'
-                    ' %s:%s: %s',
-                    repo_name, tag, e)
-                self.send_response(502)
-                self.end_headers()
-                return
-            finally:
-                self.state.processing_semaphore \
-                    .release()
-                with self.state.lock:
-                    self.state.active_processing -= 1
-
-        # Now serve from downstream. Clear cached
-        # manifest so the Image re-fetches.
-        downstream_img.clear_manifest_cache()
-        try:
-            resp = downstream_img.request_url(
-                'GET', manifest_url,
-                headers={'Accept': accept})
-            self._proxy_downstream_response(resp)
-        except Exception as e:
-            LOG.error(
-                'Failed to serve %s:%s from'
-                ' downstream after processing: %s',
-                repo_name, tag, e)
             self.send_response(502)
             self.end_headers()
+            return
 
-    def _parse_blob_path(self, path):
-        """Extract repository name and digest from
-        blob path.
-
-        Path format: /v2/{name}/blobs/{digest}
-        where {name} can contain slashes.
-        """
-        return self._parse_v2_path(
-            path, '/blobs/')
+        with self.state.lock:
+            if verdict == 'hit':
+                self.state.pull_cache_hits += 1
+            else:
+                # A miss or a replaced stale copy:
+                # either way an image was fetched.
+                self.state.pull_cache_misses += 1
+            self.state.images_pulled += 1
+        self._proxy_downstream_response(resp)
 
     def _handle_pull_blob(self, path):
         """Handle GET /v2/{name}/blobs/{digest} for
@@ -1137,6 +1147,10 @@ class ProxyRegistryHandler(
 
         repo_name, digest = (
             self._parse_blob_path(path))
+        if repo_name is None:
+            self.send_response(404)
+            self.end_headers()
+            return
 
         downstream_img = (
             self._get_downstream_image(repo_name))
@@ -1155,10 +1169,23 @@ class ProxyRegistryHandler(
         """Handle HEAD /v2/{name}/manifests/{ref}.
 
         Returns 200 if the image exists in downstream,
-        404 otherwise. Does not trigger upstream fetch.
+        404 otherwise. A tag downstream holds which
+        upstream has changed since is re-processed
+        before the answer is sent: a client which
+        already has an image HEADs the manifest and
+        stops when the digest matches it, so answering
+        that from a stale cache would hide the change
+        entirely. A tag downstream does not hold at
+        all is still a 404, and still triggers no
+        upstream fetch.
         """
         repo_name, tag = (
             self._parse_manifest_path(path))
+        if repo_name is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+
         # Push-only mode: answer post-push verification from the
         # session cache, otherwise 404. With pull-through we never
         # consult the cache (it holds the unfiltered pushed bytes).
@@ -1184,25 +1211,46 @@ class ProxyRegistryHandler(
             self.end_headers()
             return
 
-        downstream_img = (
-            self._get_downstream_image(repo_name))
-        manifest_url = (
-            self._downstream_manifest_url(
-                repo_name, tag))
-        accept = ','.join([
-            constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
-            constants.MEDIA_TYPE_OCI_MANIFEST])
-
         try:
-            resp = downstream_img.request_url(
-                'HEAD', manifest_url,
-                headers={'Accept': accept})
-            self.send_response(200)
-            self._forward_headers(resp)
-            self.end_headers()
-        except Exception:
+            resp, verdict = (
+                self._fresh_downstream_response(
+                    repo_name, tag, 'HEAD',
+                    fetch_on_miss=False))
+        except Exception as e:
+            # Any failure is a 404, as it was before
+            # freshness checking existed. The region
+            # that guards is larger now -- it covers
+            # the upstream fetch and the downstream
+            # read-back -- so the failure is logged
+            # rather than silently rendered as "this
+            # tag does not exist".
+            LOG.warning(
+                'HEAD of %s:%s failed, answering 404:'
+                ' %s', repo_name, tag, e)
+            resp, verdict = None, 'failed'
+
+        # Pull counters are left alone on purpose: a
+        # client HEADs the manifest before it pulls, so
+        # counting its requests as pulls too would
+        # report every pulled image twice. A failure is
+        # not a pull, though, and the HEAD path only
+        # fetches when a cached tag went stale, so it
+        # is counted exactly as the GET path counts it.
+        if verdict == 'stale':
+            with self.state.lock:
+                self.state.pull_cache_stale += 1
+        elif verdict in ('failed', 'unreadable'):
+            with self.state.lock:
+                self.state.images_failed += 1
+
+        if resp is None:
             self.send_response(404)
             self.end_headers()
+            return
+
+        self.send_response(200)
+        self._forward_headers(resp)
+        self.end_headers()
 
     def _handle_head_blob(self, path):
         """Handle HEAD /v2/{name}/blobs/{digest} for
@@ -1212,6 +1260,10 @@ class ProxyRegistryHandler(
         """
         repo_name, digest = (
             self._parse_blob_path(path))
+        if repo_name is None:
+            self.send_response(404)
+            self.end_headers()
+            return
 
         downstream_img = (
             self._get_downstream_image(repo_name))
@@ -1260,7 +1312,8 @@ def run_proxy(listen_host, listen_port,
               max_concurrent=DEFAULT_MAX_CONCURRENT,
               upstream_uri=None,
               upstream_username=None,
-              upstream_password=None):
+              upstream_password=None,
+              upstream_check_interval=0):
     """Start the proxy registry server.
 
     Runs until interrupted by SIGINT or SIGTERM.
@@ -1285,6 +1338,9 @@ def run_proxy(listen_host, listen_port,
             registry (optional).
         upstream_password: Credentials for upstream
             registry (optional).
+        upstream_check_interval: Minimum seconds
+            between upstream freshness checks for a
+            given tag. Zero checks on every request.
     """
     layer_cache = None
     if layer_cache_path:
@@ -1300,7 +1356,8 @@ def run_proxy(listen_host, listen_port,
         max_concurrent=max_concurrent,
         upstream_uri=upstream_uri,
         upstream_username=upstream_username,
-        upstream_password=upstream_password)
+        upstream_password=upstream_password,
+        upstream_check_interval=upstream_check_interval)
 
     server = _KeepAliveHTTPServer(
         (listen_host, listen_port),
@@ -1379,12 +1436,14 @@ def run_proxy(listen_host, listen_port,
     LOG.info(
         'Proxy stopped. Pushed %d images'
         ' (%d failed). Pulled %d images'
-        ' (%d cache hits, %d misses).',
+        ' (%d cache hits, %d misses, %d stale'
+        ' re-fetches).',
         state.images_processed,
         state.images_failed,
         state.images_pulled,
         state.pull_cache_hits,
-        state.pull_cache_misses)
+        state.pull_cache_misses,
+        state.pull_cache_stale)
 
     # Clean up any remaining blobs
     with state.lock:

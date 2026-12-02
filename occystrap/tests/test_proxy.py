@@ -1321,8 +1321,8 @@ class TestPullThrough(unittest.TestCase):
         'occystrap.proxy.input_registry.Image')
     def test_manifest_get_cache_hit(
             self, mock_image_cls):
-        """When downstream has the image, serve it
-        directly without upstream fetch."""
+        """When downstream has the image and upstream
+        still agrees, serve it without re-fetching."""
         manifest_data = json.dumps({
             'schemaVersion': 2,
             'config': {'digest': 'sha256:abc'},
@@ -1351,6 +1351,7 @@ class TestPullThrough(unittest.TestCase):
 
         # First call is cache check (GET), succeeds
         mock_img.request_url.return_value = mock_resp
+        self.state.freshness.record('myimage', 'latest', manifest_digest)
 
         r = self.sess.get(
             '%s/v2/myimage/manifests/latest'
@@ -1514,8 +1515,8 @@ class TestPullThrough(unittest.TestCase):
         'occystrap.proxy.input_registry.Image')
     def test_head_manifest_returns_200(
             self, mock_image_cls):
-        """HEAD manifest returns 200 when image
-        exists in downstream."""
+        """HEAD returns 200 when downstream has the
+        image and upstream still agrees."""
         mock_img = mock.MagicMock()
         mock_image_cls.return_value = mock_img
 
@@ -1529,6 +1530,7 @@ class TestPullThrough(unittest.TestCase):
             'Content-Length': '500',
         }
         mock_img.request_url.return_value = mock_resp
+        self.state.freshness.record('myimage', 'latest', 'sha256:abc123')
 
         r = self.sess.head(
             '%s/v2/myimage/manifests/latest'

@@ -217,8 +217,11 @@ changes, and a second copy here would be the one that went stale.
   in use. `LayerCache` is internally thread-safe. To add new proxy features,
   ensure shared state mutations are under `state.lock`
 - **Pull-through proxy**: When `--upstream` is set, the proxy also handles
-  GET requests. `_handle_pull_manifest` checks downstream cache first, then
-  fetches from upstream on miss. `_handle_pull_blob` proxies blob GETs from
+  GET requests. `_handle_pull_manifest` and `_handle_head_manifest` share
+  `_fresh_downstream_response()` in `proxy_freshness.py`, which serves a
+  downstream cache hit only while the upstream digest recorded when it was
+  cached still matches upstream's answer, and otherwise re-fetches -- so a
+  HEAD can trigger a pull too. `_handle_pull_blob` proxies blob GETs from
   downstream. Per-image locks (`pull_locks`) prevent duplicate upstream
   fetches. `_build_output_pipeline()` and `_run_pipeline()` are shared
   between push and pull paths. Cached `input_registry.Image` instances

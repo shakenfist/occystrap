@@ -1113,10 +1113,15 @@ cli.add_command(check_cmd)
               envvar='OCCYSTRAP_UPSTREAM_PASSWORD',
               help='Password for upstream registry'
               ' (overrides user:pass@ in --upstream)')
+@click.option('--upstream-check-interval', default=0,
+              type=click.IntRange(min=0),
+              help='Seconds between upstream freshness checks'
+              ' (default: 0, check on every request;'
+              ' no effect without --upstream)')
 @click.pass_context
 def proxy_cmd(ctx, listen, downstream, filters,
               concurrency, upstream, upstream_username,
-              upstream_password):
+              upstream_password, upstream_check_interval):
     """Run a filtering registry proxy.
 
     Starts a Docker Registry V2 server that receives
@@ -1193,7 +1198,8 @@ def proxy_cmd(ctx, listen, downstream, filters,
             max_concurrent=concurrency,
             upstream_uri=upstream_host,
             upstream_username=upstream_user,
-            upstream_password=upstream_pass)
+            upstream_password=upstream_pass,
+            upstream_check_interval=upstream_check_interval)
     except Exception as e:
         click.echo('Error: %s' % e, err=True)
         sys.exit(1)
