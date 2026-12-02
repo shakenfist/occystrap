@@ -246,7 +246,9 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
     freshly started proxy the count is dominated by those rather
     than by real upstream changes. A `GET`'s re-fetch also counts as
     a cache miss; a `HEAD`'s does not, since a `HEAD` is not a pull,
-    so this count is not a subset of the misses
+    so this count is not a subset of the misses. A re-fetch which
+    failed, or which left the downstream registry unable to answer
+    for the tag, is reported as a failed image instead
 
 **Docker insecure-registry configuration:**
 

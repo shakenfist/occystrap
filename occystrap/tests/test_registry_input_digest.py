@@ -1,8 +1,7 @@
 """Tests for the registry input's upstream manifest digest."""
 
+import unittest
 from unittest import mock
-
-import testtools
 
 from occystrap import constants
 from occystrap.inputs import registry
@@ -69,7 +68,7 @@ def _make_manifest_list():
     }
 
 
-class TestRegistryInputManifestDigest(testtools.TestCase):
+class TestRegistryInputManifestDigest(unittest.TestCase):
     """Tests for Image.manifest_digest."""
 
     def test_single_arch_records_header(self):

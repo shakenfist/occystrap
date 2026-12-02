@@ -503,3 +503,60 @@ and includes both that deletion and dropping the lock itself. The
 mutants are at `scratchpad/mutants-round1.json` in the session
 scratch directory, which is not durable; the fifteen claims are
 listed in the pull request.
+
+**Review round 2 (2026-12-02).** One `fix` item, and the sharpest one of
+the phase: the read path asked `is_fresh()` a second time under the pull
+lock to find out whether the thread which had held it had already
+re-fetched, and `is_fresh()` is rate limited. With any non-zero
+`--upstream-check-interval` the second call landed inside the interval the
+first had just refreshed, so a tag the first call found stale was reported
+fresh, served stale, and never counted or re-fetched -- for the life of the
+record, because each detection refreshed the timestamp again. The mode the
+documentation recommends for a latency-sensitive workload therefore
+disabled the feature it was rate-limiting. Decision 6 already recorded that
+a HEAD followed by a GET performs one upstream check only when the interval
+is non-zero; this is the other half of that observation, which the plan did
+not draw.
+
+Staleness is now decided once per request, before the lock. Each record
+carries a revision which `record()` changes and a check never does, and the
+thread holding the lock compares the revision it captured rather than
+asking again. That is the question the second check was really asking --
+"did whoever held the lock do this work" -- and it costs one upstream HEAD
+per stale request instead of two.
+
+The structural lesson for later phases is about where the test coverage
+was, not about the locking. Every handler test ran at the default interval
+of 0, which is the one value at which the bug does not appear, so the
+suite covered the feature's two modes as though they were one. The fixture
+is now shared between an interval-0 class and an interval-60 class rather
+than written for the default and assumed to generalise.
+
+Four other `consider` items about code this phase added were taken: an
+unreadable read-back after a successful fetch is a distinct verdict and is
+counted in `images_failed` rather than producing a 502 or a 404 no
+statistic records; `_parse_v2_path()` validates the repository and
+reference against the registry grammar, because httpx resolves dot
+segments before sending and the new freshness probe is a credentialed
+request built from those two halves; `is_fresh()` rejects a `None` upstream
+callable instead of reporting it as an outage; and the probe's `Image` is
+built under the lock rather than raced for and discarded, which leaked the
+loser's thread pool and httpx clients. The fifth was cosmetic:
+`test_registry_input_digest.py` now uses `unittest` like the modules beside
+it.
+
+Declined, with reasons on the pull request: a non-zero default for the
+interval (a behaviour change, and the trade-off is documented with its
+mitigation), a `status_code` property on `APIException` (a pre-existing
+convention whose value is in migrating call sites outside this diff), a
+test-visible accessor for the record layout (the refactor did not in fact
+disturb the tests which read it), and collapsing the two documents'
+overlapping freshness prose (both copies are accurate and both were
+updated).
+
+Eleven mutants over this round's changes, each with the test expected to
+catch it; all killed by that test. Three of round 1's fifteen mutated the
+read path's second freshness check and no longer have a line to mutate.
+The mutants are at `scratchpad/mutants-round2.json` in the session scratch
+directory, which is not durable; the eleven claims are listed on the pull
+request.

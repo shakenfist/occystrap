@@ -26,6 +26,7 @@ import http.server
 import io
 import json
 import os
+import re
 import signal
 import socket
 import tempfile
@@ -53,6 +54,24 @@ from occystrap.util import (
 LOG = logs.setup_console(__name__)
 
 COPY_BUFSIZE = 1024 * 1024  # 1MB chunks
+
+# The registry V2 API's grammar for the two client supplied halves
+# of a path. Both halves reach a URL the proxy then requests --
+# downstream's manifest and blob URLs, and the credentialed
+# upstream freshness probe -- and httpx resolves dot segments
+# before sending, so an unvalidated '..' component in either half
+# steers one of those requests, with its credentials, at an
+# unrelated path on the registry. Validating where the halves are
+# first extracted is what keeps every caller safe rather than each
+# URL builder having to remember.
+_REPO_COMPONENT = r'[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*'
+REPO_NAME_RE = re.compile(
+    r'^%s(?:/%s)*$' % (_REPO_COMPONENT, _REPO_COMPONENT))
+# A reference is a tag or a digest, because the same parser serves
+# /manifests/{tag-or-digest} and /blobs/{digest}.
+REFERENCE_RE = re.compile(
+    r'^(?:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}'
+    r'|[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[a-zA-Z0-9=_-]+)$')
 
 
 DEFAULT_MAX_CONCURRENT = 4
@@ -820,7 +839,16 @@ class ProxyRegistryHandler(
         Strips /v2/ prefix and splits on separator
         (e.g. '/manifests/' or '/blobs/'). Returns
         (repo_name, reference) or ('unknown', 'unknown')
-        if the path doesn't match.
+        if the path doesn't match, which the handlers
+        go on to treat as a repository that holds
+        nothing.
+
+        Both halves are checked against the registry
+        API's grammar before being returned, because
+        every caller interpolates them into a URL the
+        proxy then requests. 'unknown' is a literal
+        the grammar itself admits, so a rejected path
+        cannot reach a URL anything else does.
         """
         rest = path
         if rest.startswith('/v2/'):
@@ -830,7 +858,15 @@ class ProxyRegistryHandler(
         if len(parts) != 2:
             return ('unknown', 'unknown')
 
-        return (parts[0], parts[1])
+        repo_name, reference = parts
+        if not REPO_NAME_RE.match(repo_name) or \
+                not REFERENCE_RE.match(reference):
+            LOG.warning(
+                'Rejecting V2 path which is not a valid '
+                'repository and reference: %s', path)
+            return ('unknown', 'unknown')
+
+        return (repo_name, reference)
 
     def _parse_manifest_path(self, path):
         """Extract repository name and tag from
@@ -1104,7 +1140,13 @@ class ProxyRegistryHandler(
                 self.state.pull_cache_stale += 1
 
         if resp is None:
-            if verdict == 'failed':
+            # A 502 is always a failure of this request,
+            # whether the fetch raised or whether it
+            # reported success and downstream then could
+            # not be read. Counting only the first left
+            # an operator with a shutdown summary which
+            # disagreed with what clients saw.
+            if verdict in ('failed', 'unreadable'):
                 with self.state.lock:
                     self.state.images_failed += 1
             self.send_response(502)
@@ -1227,7 +1269,7 @@ class ProxyRegistryHandler(
         if verdict == 'stale':
             with self.state.lock:
                 self.state.pull_cache_stale += 1
-        elif verdict == 'failed':
+        elif verdict in ('failed', 'unreadable'):
             with self.state.lock:
                 self.state.images_failed += 1
 

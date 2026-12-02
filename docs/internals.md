@@ -436,14 +436,41 @@ Behaviour:
   exist.
 - The shutdown summary includes a count of stale re-fetches
   (`pull_cache_stale`), counted once per re-fetch by both manifest
-  handlers. It counts every re-fetch the freshness check provoked, not
-  only the ones upstream had really changed: an absent record (every
-  tag after a restart) and a recorded digest of `None` both count, so
-  on a freshly started proxy the figure is dominated by tags whose
-  freshness was merely unknown. A GET's re-fetch is counted as a cache
-  miss as well; a HEAD's is not, because a HEAD is not a pull, so this
+  handlers. It counts every re-fetch the freshness check provoked and
+  which then produced something to serve, not only the ones upstream
+  had really changed: an absent record (every tag after a restart) and
+  a recorded digest of `None` both count, so on a freshly started
+  proxy the figure is dominated by tags whose freshness was merely
+  unknown. A re-fetch which raised, or which succeeded but left
+  downstream unable to answer for the tag, is counted in
+  `images_failed` instead, so the two counts partition the re-fetches
+  rather than overlapping. A GET's re-fetch is counted as a cache miss
+  as well; a HEAD's is not, because a HEAD is not a pull, so this
   count is not a subset of the misses and can exceed them under
   HEAD-heavy traffic.
+- The freshness probe is a credentialed request to upstream built from
+  the repository and reference the client's own path supplied, so
+  `_parse_v2_path()` validates both halves against the registry API's
+  grammar -- repository components of `[a-z0-9]+` joined by `.`, `_`,
+  `__` or runs of `-`, and a reference which is either a tag or a
+  digest -- and returns `('unknown', 'unknown')` for anything else.
+  That is not cosmetic: httpx resolves dot segments before sending, so
+  a path component of `..` does not reach the registry as a literal,
+  it moves the request elsewhere on that host. The same two halves
+  also build the downstream manifest and blob URLs, which is why the
+  check is where they are extracted rather than at the probe.
+- Staleness is decided once per request, before the per-tag pull lock
+  is taken, and the verdict is not revisited under it. What the thread
+  holding the lock checks instead is whether the tag's freshness
+  record has been replaced since, which says that another thread
+  re-fetched the tag and that what downstream holds now is what it
+  put there. Asking the checker a second time cannot answer that
+  question: the check is rate limited, so inside the interval the
+  second call answers from the first call's timestamp and reports a
+  tag the first call had just found stale as fresh. That is a
+  re-fetch which never happens and a stale copy served for the life
+  of the record, in the mode `--upstream-check-interval` exists to
+  enable.
 
 ## Parallel Downloads
 

@@ -42,9 +42,10 @@ LOG = logs.setup_console(__name__)
 class FreshnessChecker:
     """Tracks the upstream digest last seen for each cached tag.
 
-    Thread-safe: the record of per-tag digests and check times is
-    guarded by an internal lock, so a single checker can be shared
-    by all of the proxy's handler threads.
+    Thread-safe: the per-tag records -- the digest, the time of
+    the last check and the revision -- are guarded by an internal
+    lock, so a single checker can be shared by all of the proxy's
+    handler threads.
 
     The injected upstream callable is deliberately invoked without
     that lock held. It performs network I/O, and holding the lock
@@ -66,8 +67,18 @@ class FreshnessChecker:
         self._interval = interval
         self._lock = threading.Lock()
         # 'repo:tag' -> {'digest': upstream digest or None,
-        #                'checked': monotonic time of last check}
+        #                'checked': monotonic time of last check,
+        #                'revision': the counter below when the
+        #                            record was written}
         self._records = {}
+        # Bumped by every record(), so that a revision taken
+        # before a tag was declared stale can be compared with
+        # the one it has now to see whether some other thread has
+        # re-fetched it since. A caller cannot use is_fresh() for
+        # that: it is rate limited, so asking twice inside the
+        # interval answers from the first answer's timestamp
+        # rather than from what the tag holds now.
+        self._revisions = 0
 
     @staticmethod
     def _key(repo, tag):
@@ -90,12 +101,34 @@ class FreshnessChecker:
         """
         key = self._key(repo, tag)
         with self._lock:
+            self._revisions += 1
             self._records[key] = {
                 'digest': digest,
                 'checked': time.monotonic(),
+                'revision': self._revisions,
             }
         LOG.debug(
             'Recorded upstream digest %s for %s', digest, key)
+
+    def revision(self, repo, tag):
+        """Return a marker for the record a tag holds now.
+
+        The marker changes when, and only when, record() replaces
+        the record for the tag, so a caller which captured one
+        before deciding the tag was stale can tell whether
+        another thread has re-fetched the tag since. None means
+        no record exists, which is itself distinguishable from
+        every marker record() hands out.
+
+        Args:
+            repo: Repository name, as the proxy received it.
+            tag: Tag name.
+        """
+        with self._lock:
+            entry = self._records.get(self._key(repo, tag))
+            if entry is None:
+                return None
+            return entry['revision']
 
     def _mark_checked(self, key):
         """Note that upstream has just been consulted for a tag.
@@ -125,7 +158,21 @@ class FreshnessChecker:
         Returns:
             True if the cache may be served as is, False if the
             tag should be fetched from upstream again.
+
+        Raises:
+            ValueError: if no upstream callable was supplied. The
+                failed-check path below deliberately treats any
+                exception as an upstream outage and serves the
+                cache, which would launder a missing probe into a
+                healthy looking degraded mode, so it is rejected
+                before the try block rather than inside it.
         """
+        if upstream_head_fn is None:
+            raise ValueError(
+                'Freshness cannot be checked without an upstream '
+                'callable; the caller is expected to have '
+                'established that an upstream is configured')
+
         key = self._key(repo, tag)
 
         with self._lock:
@@ -230,37 +277,43 @@ class UpstreamManifestProbe:
         self._images = {}
 
     def _image(self, repo):
-        """Return the cached Image for a repository."""
+        """Return the cached Image for a repository.
+
+        The Image is built with the lock held. Image.__init__
+        does no network I/O -- it authenticates lazily, on the
+        first request -- so the lock costs a thread pool and a
+        set of httpx clients being constructed, and it is what
+        makes the construction once per repository rather than
+        once per lost race. Building outside the lock and
+        discarding the loser would leak that thread pool and
+        those clients for the life of the process, because
+        nothing closes an Image the cache never took.
+        """
         with self._lock:
             img = self._images.get(repo)
             if img is not None:
                 return img
 
-        # The tag is unused: only request_url() is called on
-        # this Image, and that does not consult it.
-        #
-        # retries=0 is deliberate. A failed freshness check is
-        # non-fatal by design -- the caller serves the cache --
-        # so there is nothing to buy by retrying, and the default
-        # budget of util.MAX_RETRIES would spend seconds of
-        # time.sleep inside a handler thread on every probe while
-        # upstream is down. One fast failure per tag per interval
-        # is what an outage should cost.
-        img = input_registry.Image(
-            self._registry, repo, 'latest',
-            secure=self._secure,
-            username=self._username,
-            password=self._password,
-            max_workers=1,
-            retries=0)
-
-        with self._lock:
-            # Another thread may have created it
-            existing = self._images.get(repo)
-            if existing is not None:
-                return existing
+            # The tag is unused: only request_url() is called on
+            # this Image, and that does not consult it.
+            #
+            # retries=0 is deliberate. A failed freshness check
+            # is non-fatal by design -- the caller serves the
+            # cache -- so there is nothing to buy by retrying,
+            # and the default budget of util.MAX_RETRIES would
+            # spend seconds of time.sleep inside a handler
+            # thread on every probe while upstream is down. One
+            # fast failure per tag per interval is what an
+            # outage should cost.
+            img = input_registry.Image(
+                self._registry, repo, 'latest',
+                secure=self._secure,
+                username=self._username,
+                password=self._password,
+                max_workers=1,
+                retries=0)
             self._images[repo] = img
-        return img
+            return img
 
     def __call__(self, repo, tag):
         """Return upstream's current digest for a tag, or None
@@ -363,10 +416,13 @@ class FreshCacheReadMixin:
         'hit' when downstream held content still
         current upstream, 'stale' when it held a copy
         upstream had changed since, 'miss' when it
-        does not hold the tag, and 'failed' when the
-        upstream fetch raised. resp is the downstream
-        response to answer with, or None when there is
-        nothing to answer with.
+        does not hold the tag, 'failed' when the
+        upstream fetch raised, and 'unreadable' when
+        the fetch reported success but the content
+        could not then be read back from downstream.
+        resp is the downstream response to answer
+        with, or None when there is nothing to answer
+        with.
         """
         downstream_img = self._get_downstream_image(
             repo_name)
@@ -378,9 +434,24 @@ class FreshCacheReadMixin:
         # not queue behind another tag's fetch.
         resp = self._probe_downstream(
             downstream_img, repo_name, tag, method)
-        if resp is not None and self._is_fresh(
-                repo_name, tag):
-            return resp, 'hit'
+
+        # Staleness is decided exactly once per
+        # request, here. The revision taken alongside
+        # the verdict is what the check under the lock
+        # uses instead of asking again, because
+        # is_fresh() is rate limited by
+        # --upstream-check-interval: a second call
+        # inside the interval answers from the first
+        # call's timestamp and would report a tag the
+        # first call had just found stale as fresh,
+        # serving the stale copy and never re-fetching
+        # it.
+        revision = None
+        if resp is not None:
+            revision = self.state.freshness.revision(
+                repo_name, tag)
+            if self._is_fresh(repo_name, tag):
+                return resp, 'hit'
         if resp is None and not fetch_on_miss:
             return None, 'miss'
 
@@ -388,13 +459,17 @@ class FreshCacheReadMixin:
         # lock makes that one fetch however many
         # clients ask at once, and the probe is
         # repeated under it because whoever held it may
-        # have just done this work.
+        # have just done this work: a changed revision
+        # means they re-fetched the tag, so what
+        # downstream holds now is what they just put
+        # there and this request is a hit on it.
         with self._get_pull_lock(repo_name, tag):
             resp = self._probe_downstream(
                 downstream_img, repo_name, tag,
                 method)
             if resp is not None:
-                if self._is_fresh(repo_name, tag):
+                if self.state.freshness.revision(
+                        repo_name, tag) != revision:
                     return resp, 'hit'
                 verdict = 'stale'
             elif not fetch_on_miss:
@@ -423,6 +498,14 @@ class FreshCacheReadMixin:
         # Now read back from downstream. The Image
         # remembers the manifest it last read, so tell
         # it to go and fetch the one just pushed.
+        # A read-back which comes up empty or raises is
+        # a failure of the fetch, not a cache miss: the
+        # tag was fetched, filtered and pushed, and
+        # downstream has lost it or cannot be asked.
+        # Saying so in the verdict is what lets the
+        # handlers count the answer they are about to
+        # send, rather than reporting a 502 or a 404 no
+        # statistic accounts for.
         downstream_img.clear_manifest_cache()
         try:
             resp = self._probe_downstream(
@@ -433,10 +516,12 @@ class FreshCacheReadMixin:
                     'Downstream still does not hold'
                     ' %s:%s after processing it',
                     repo_name, tag)
+                verdict = 'unreadable'
         except Exception as e:
             LOG.error(
                 'Failed to serve %s:%s from'
                 ' downstream after processing: %s',
                 repo_name, tag, e)
             resp = None
+            verdict = 'unreadable'
         return resp, verdict

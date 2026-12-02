@@ -173,6 +173,70 @@ class TestFreshnessChecker(unittest.TestCase):
                 checker.is_fresh('repo', 'tag', self.head))
         self.assertEqual(0, self.head.call_count)
 
+    def test_revision_is_none_without_a_record(self):
+        checker = FreshnessChecker()
+        self.assertIsNone(checker.revision('repo', 'tag'))
+
+    def test_revision_changes_only_when_recorded(self):
+        """The property the proxy's read path relies on.
+
+        The read path decides staleness once, before taking the
+        per-tag lock, and under the lock asks only whether
+        another thread re-fetched the tag meanwhile. A check
+        must therefore leave the revision alone however it
+        turned out, and record() must always change it -- for a
+        tag whose digest is unchanged as much as for one which
+        moved, because a herd waiting on the lock has to be able
+        to tell that the work was done.
+        """
+        checker = FreshnessChecker()
+        checker.record('repo', 'tag', OLD)
+        first = checker.revision('repo', 'tag')
+        self.assertIsNotNone(first)
+
+        # A check which finds the tag stale does not touch it
+        self.head.return_value = NEW
+        self.assertFalse(
+            checker.is_fresh('repo', 'tag', self.head))
+        self.assertEqual(first, checker.revision('repo', 'tag'))
+
+        # Nor does one which finds it fresh, or one which could
+        # not reach upstream at all
+        self.head.return_value = OLD
+        self.assertTrue(
+            checker.is_fresh('repo', 'tag', self.head))
+        self.assertEqual(first, checker.revision('repo', 'tag'))
+        self.head.side_effect = RuntimeError('upstream down')
+        self.assertTrue(
+            checker.is_fresh('repo', 'tag', self.head))
+        self.assertEqual(first, checker.revision('repo', 'tag'))
+
+        # Re-recording does, even with the same digest
+        checker.record('repo', 'tag', OLD)
+        self.assertNotEqual(
+            first, checker.revision('repo', 'tag'))
+
+    def test_revisions_are_per_tag(self):
+        checker = FreshnessChecker()
+        checker.record('repo', 'one', OLD)
+        checker.record('repo', 'two', OLD)
+        self.assertNotEqual(
+            checker.revision('repo', 'one'),
+            checker.revision('repo', 'two'))
+
+    def test_no_upstream_callable_is_a_programming_error(self):
+        """A missing probe must not look like an outage.
+
+        The failed-check path serves the cache and logs a
+        warning, so a None probe reaching it would be reported
+        as an unreachable upstream and the proxy would look
+        healthy while checking nothing.
+        """
+        checker = FreshnessChecker()
+        checker.record('repo', 'tag', OLD)
+        self.assertRaises(
+            ValueError, checker.is_fresh, 'repo', 'tag', None)
+
 
 def _downstream_resp(digest):
     """Build a fake downstream manifest response."""
@@ -187,13 +251,21 @@ def _downstream_resp(digest):
     return resp
 
 
-class TestProxyFreshness(unittest.TestCase):
-    """Freshness checking as seen through the proxy."""
+class _FreshnessProxyFixture:
+    """A running proxy with a fake downstream and a fake probe.
+
+    `interval` is what --upstream-check-interval is set to, so
+    the rate limited mode can be exercised against this same
+    fixture rather than a second copy of it.
+    """
+
+    interval = 0
 
     def setUp(self):
         self.state = _ProxyState(
             downstream_uri='downstream.example.com',
-            upstream_uri='upstream.example.com')
+            upstream_uri='upstream.example.com',
+            upstream_check_interval=self.interval)
         self.probe = mock.MagicMock(return_value=OLD)
         self.state.upstream_probe = self.probe
 
@@ -250,6 +322,12 @@ class TestProxyFreshness(unittest.TestCase):
             'stale': self.state.pull_cache_stale,
             'pulled': self.state.images_pulled,
         }
+
+
+class TestProxyFreshness(
+        _FreshnessProxyFixture, unittest.TestCase):
+    """Freshness checking as seen through the proxy, checking
+    upstream on every request."""
 
     def test_get_fresh_hit_serves_cache(self):
         self.state.freshness.record('myimage', 'latest', OLD)
@@ -374,7 +452,12 @@ class TestProxyFreshness(unittest.TestCase):
 
     def test_get_downstream_still_missing_is_502(self):
         """A fetch which reports success but leaves downstream
-        without the tag is a 502 which counts no pull."""
+        without the tag is a 502 which counts no pull.
+
+        It does count a failure. A 502 no statistic accounts for
+        makes the shutdown summary disagree with what clients
+        saw, which is the one thing an operator reads it for.
+        """
         self.held['digest'] = None
 
         def pull_nothing(repo, tag):
@@ -385,10 +468,68 @@ class TestProxyFreshness(unittest.TestCase):
         r = self.sess.get(self.url)
         self.assertEqual(502, r.status_code)
         self.assertEqual([('myimage', 'latest')], self.fetches)
-        self.assertEqual(0, self.state.images_failed)
+        self.assertEqual(1, self.state.images_failed)
         self.assertEqual(
             {'hits': 0, 'misses': 0, 'stale': 0, 'pulled': 0},
             self._counters())
+
+    def test_get_downstream_error_after_fetch_is_counted(self):
+        """The read-back raising rather than coming up empty.
+
+        Same verdict and same count: the fetch worked and the
+        proxy still cannot answer, which is a failure of this
+        request however downstream expressed it.
+        """
+        self.held['digest'] = None
+        fetched = []
+
+        def pull_then_break(repo, tag):
+            self.fetches.append((repo, tag))
+            fetched.append((repo, tag))
+
+        self.pull_impl = pull_then_break
+        before_fetch = self._downstream_request
+
+        def downstream(method, url, headers=None, stream=False):
+            if fetched:
+                raise APIException(
+                    'downstream exploded', method, url,
+                    500, '', {})
+            return before_fetch(
+                method, url, headers=headers, stream=stream)
+
+        self.downstream.request_url.side_effect = downstream
+
+        r = self.sess.get(self.url)
+        self.assertEqual(502, r.status_code)
+        self.assertEqual([('myimage', 'latest')], self.fetches)
+        self.assertEqual(1, self.state.images_failed)
+        self.assertEqual(
+            {'hits': 0, 'misses': 0, 'stale': 0, 'pulled': 0},
+            self._counters())
+
+    def test_head_downstream_lost_a_stale_tag_is_counted(self):
+        """The same unreadable read-back on the HEAD path.
+
+        A HEAD can only reach the read-back by way of a stale
+        re-fetch, so this is the stale case rather than the miss
+        case: the answer is a 404, and it is counted as a
+        failure rather than as a stale re-fetch which worked.
+        """
+        self.state.freshness.record('myimage', 'latest', OLD)
+        self.probe.return_value = NEW
+
+        def pull_and_lose_it(repo, tag):
+            self.fetches.append((repo, tag))
+            self.held['digest'] = None
+
+        self.pull_impl = pull_and_lose_it
+
+        r = self.sess.head(self.url)
+        self.assertEqual(404, r.status_code)
+        self.assertEqual([('myimage', 'latest')], self.fetches)
+        self.assertEqual(1, self.state.images_failed)
+        self.assertEqual(0, self.state.pull_cache_stale)
 
     def test_head_failure_is_404_and_counted(self):
         """The region HEAD renders as a 404 now covers the
@@ -481,6 +622,170 @@ class TestProxyFreshness(unittest.TestCase):
                 constants.MEDIA_TYPE_OCI_MANIFEST,
                 constants.MEDIA_TYPE_OCI_INDEX):
             self.assertIn(media_type, accept)
+
+    def test_unverifiable_tag_is_refetched_end_to_end(self):
+        """A registry which sends no Docker-Content-Digest.
+
+        The cache then holds a tag whose freshness cannot be
+        verified, which the checker reports stale. This is the
+        handler's half of that: the tag is re-fetched and
+        counted, rather than the recording of None being covered
+        only in isolation.
+        """
+        self.state.freshness.record('myimage', 'latest', None)
+        r = self.sess.get(self.url)
+        self.assertEqual(200, r.status_code)
+        self.assertEqual([('myimage', 'latest')], self.fetches)
+        # Nothing to compare against means upstream is never
+        # asked for a digest it has already said it has not got.
+        self.assertEqual(0, self.probe.call_count)
+        self.assertEqual(
+            {'hits': 0, 'misses': 1, 'stale': 1, 'pulled': 1},
+            self._counters())
+
+
+class TestProxyFreshnessRateLimited(
+        _FreshnessProxyFixture, unittest.TestCase):
+    """Freshness checking with --upstream-check-interval set.
+
+    The interval rate limits how often upstream is consulted
+    about a tag. It must not change what the proxy does with the
+    answer: a check which happens and finds the tag stale has to
+    produce a re-fetch, whatever the interval is. Deciding
+    staleness by asking the checker a second time under the pull
+    lock did not do that -- the second call landed inside the
+    interval the first had just refreshed and reported the tag
+    fresh -- so every tag which went stale was served stale for
+    ever, in the mode the documentation recommends.
+    """
+
+    interval = 60
+
+    def _record_an_interval_ago(self, digest):
+        """Record a digest as though the interval had expired."""
+        with mock.patch(
+                'occystrap.proxy_freshness.time.monotonic',
+                return_value=time.monotonic() - 3600):
+            self.state.freshness.record(
+                'myimage', 'latest', digest)
+
+    def test_get_stale_hit_refetches(self):
+        self._record_an_interval_ago(OLD)
+        self.probe.return_value = NEW
+        r = self.sess.get(self.url)
+        self.assertEqual(200, r.status_code)
+        self.assertEqual(NEW, r.headers['Docker-Content-Digest'])
+        self.assertEqual([('myimage', 'latest')], self.fetches)
+        self.assertEqual(
+            {'hits': 0, 'misses': 1, 'stale': 1, 'pulled': 1},
+            self._counters())
+
+    def test_head_stale_does_not_serve_stale_answer(self):
+        self._record_an_interval_ago(OLD)
+        self.probe.return_value = NEW
+        r = self.sess.head(self.url)
+        self.assertEqual(200, r.status_code)
+        self.assertEqual(NEW, r.headers['Docker-Content-Digest'])
+        self.assertEqual([('myimage', 'latest')], self.fetches)
+        self.assertEqual(1, self.state.pull_cache_stale)
+
+    def test_inside_the_interval_upstream_is_not_asked(self):
+        """What the interval is for, from the other side.
+
+        record() stamps the record with the current time, so a
+        request arriving straight afterwards is inside the
+        interval: upstream is not consulted and the cache is
+        served even though the probe would have said the tag had
+        changed.
+        """
+        self.state.freshness.record('myimage', 'latest', OLD)
+        self.probe.return_value = NEW
+        r = self.sess.get(self.url)
+        self.assertEqual(200, r.status_code)
+        self.assertEqual(OLD, r.headers['Docker-Content-Digest'])
+        self.assertEqual(0, self.probe.call_count)
+        self.assertEqual([], self.fetches)
+        self.assertEqual(
+            {'hits': 1, 'misses': 0, 'stale': 0, 'pulled': 1},
+            self._counters())
+
+    def test_upstream_is_asked_once_per_stale_request(self):
+        """One probe per request, not two.
+
+        Staleness is decided before the lock and not revisited
+        under it, so a stale request costs exactly one upstream
+        HEAD however the interval is set.
+        """
+        self._record_an_interval_ago(OLD)
+        self.probe.return_value = NEW
+        self.sess.get(self.url)
+        self.assertEqual(1, self.probe.call_count)
+
+    def test_concurrent_stale_gets_fetch_once(self):
+        """The herd still collapses to one fetch.
+
+        With the interval set, the threads waiting on the lock
+        cannot ask the checker again to find out that the work
+        was done, so they compare the record's revision instead.
+        """
+        self._record_an_interval_ago(OLD)
+        self.probe.return_value = NEW
+        clients = 4
+        ready = threading.Barrier(clients)
+
+        def slow_pull(repo, tag):
+            time.sleep(0.2)
+            self.fetches.append((repo, tag))
+            self.held['digest'] = NEW
+            self.state.freshness.record(repo, tag, NEW)
+
+        self.pull_impl = slow_pull
+
+        codes = []
+        codes_lock = threading.Lock()
+
+        def request():
+            ready.wait()
+            r = _no_proxy_session().get(self.url)
+            with codes_lock:
+                codes.append(r.status_code)
+
+        threads = [threading.Thread(target=request)
+                   for _ in range(clients)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+
+        self.assertEqual([200] * clients, codes)
+        self.assertEqual(1, len(self.fetches))
+        self.assertEqual(1, self.state.pull_cache_stale)
+        self.assertEqual(
+            clients - 1, self.state.pull_cache_hits)
+
+
+class TestPushOnlyIgnoresTheInterval(unittest.TestCase):
+    """--upstream-check-interval has no effect without
+    --upstream, which is what the option's documentation
+    claims. A push-only proxy has no freshness checking to rate
+    limit: it answers a manifest GET from the session cache of
+    what it served, or with a 404, and never builds a probe."""
+
+    def test_push_only_pull_is_404_and_asks_nothing(self):
+        state = _ProxyState(
+            downstream_uri='downstream.example.com',
+            upstream_check_interval=60)
+        with mock.patch.object(
+                ProxyRegistryHandler,
+                '_fresh_downstream_response') as read:
+            server, port = _start_test_proxy(state)
+            self.addCleanup(server.shutdown)
+            r = _no_proxy_session().get(
+                'http://127.0.0.1:%d'
+                '/v2/myimage/manifests/latest' % port)
+        self.assertEqual(404, r.status_code)
+        self.assertEqual(0, read.call_count)
+        self.assertIsNone(state.upstream_probe)
 
 
 class TestRecordingAfterPull(unittest.TestCase):
@@ -580,6 +885,43 @@ class TestUpstreamManifestProbe(unittest.TestCase):
         self.assertEqual(
             ['one', 'two'],
             [args[1] for args, _, _ in self.built])
+
+    def test_image_is_built_once_under_contention(self):
+        """Two threads arriving together build one Image.
+
+        Building outside the lock and discarding the loser leaks
+        the loser's thread pool and its per-thread httpx
+        clients, which nothing closes, for the life of the
+        process -- so the construction has to happen under the
+        lock rather than be raced for and thrown away.
+        """
+        probe = UpstreamManifestProbe('upstream.example.com')
+        ready = threading.Barrier(2)
+
+        slow = mock.patch(
+            'occystrap.proxy_freshness.input_registry.Image',
+            side_effect=self._slow_image)
+        slow.start()
+        self.addCleanup(slow.stop)
+
+        def go():
+            ready.wait()
+            probe._image('repo')
+
+        threads = [threading.Thread(target=go)
+                   for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+
+        self.assertEqual(1, len(self.built))
+
+    def _slow_image(self, *args, **kwargs):
+        # Long enough that a second thread arriving at the same
+        # moment is inside the construction, not after it
+        time.sleep(0.1)
+        return self._make_image(*args, **kwargs)
 
     def test_probe_does_not_retry(self):
         """A failed check is non-fatal by design, so it must
