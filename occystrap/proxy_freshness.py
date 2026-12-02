@@ -39,6 +39,24 @@ from occystrap.util import APIException
 LOG = logs.setup_console(__name__)
 
 
+def is_digest_reference(reference):
+    """True when a manifest reference is a digest, not a tag.
+
+    A digest names immutable content, so upstream cannot answer it
+    with anything other than what downstream already holds and
+    there is nothing for a freshness check to find. containerd and
+    Kubernetes request manifests by digest routinely, so this is a
+    common shape rather than a corner.
+
+    A colon is what tells the two apart: the registry grammar
+    admits only [a-zA-Z0-9._-] in a tag after its first character,
+    where a digest is always 'algorithm:hex'. _parse_v2_path() has
+    checked the reference against that grammar before any handler
+    reaches here.
+    """
+    return ':' in reference
+
+
 class FreshnessChecker:
     """Tracks the upstream digest last seen for each cached tag.
 
@@ -412,6 +430,9 @@ class FreshCacheReadMixin:
         fetched; a stale copy of one it does hold is
         fetched either way.
 
+        A reference which is a digest rather than a tag
+        is never checked: see is_digest_reference().
+
         Returns (resp, verdict), where verdict is
         'hit' when downstream held content still
         current upstream, 'stale' when it held a copy
@@ -434,6 +455,16 @@ class FreshCacheReadMixin:
         # not queue behind another tag's fetch.
         resp = self._probe_downstream(
             downstream_img, repo_name, tag, method)
+
+        # A digest reference downstream holds is a hit
+        # by definition, with no upstream request at
+        # all. Checking it would spend an upstream HEAD
+        # which can never report a change, and the
+        # first request for each digest -- which has no
+        # freshness record -- would be unverifiable and
+        # re-fetch the whole image for nothing.
+        if resp is not None and is_digest_reference(tag):
+            return resp, 'hit'
 
         # Staleness is decided exactly once per
         # request, here. The revision taken alongside
@@ -495,9 +526,12 @@ class FreshCacheReadMixin:
                 with self.state.lock:
                     self.state.active_processing -= 1
 
-        # Now read back from downstream. The Image
-        # remembers the manifest it last read, so tell
-        # it to go and fetch the one just pushed.
+        # Now read back from downstream. Nothing needs
+        # invalidating first: _probe_downstream()
+        # issues a raw request_url(), where the Image's
+        # cached manifest is only ever consulted by
+        # get_manifest(), which the proxy never calls
+        # on a downstream Image.
         # A read-back which comes up empty or raises is
         # a failure of the fetch, not a cache miss: the
         # tag was fetched, filtered and pushed, and
@@ -506,7 +540,6 @@ class FreshCacheReadMixin:
         # handlers count the answer they are about to
         # send, rather than reporting a 502 or a 404 no
         # statistic accounts for.
-        downstream_img.clear_manifest_cache()
         try:
             resp = self._probe_downstream(
                 downstream_img, repo_name, tag,

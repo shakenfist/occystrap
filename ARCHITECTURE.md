@@ -20,6 +20,7 @@ occystrap/
     quay.py              # Quay.io API v1 client and multi-image resolver
     proxy.py             # Persistent filtering registry proxy server
     proxy_freshness.py   # Upstream freshness checking for the proxy cache
+    proxy_paths.py       # Registry V2 request path parsing and validation
     layer_cache.py       # Cross-invocation layer cache for registry push
     progress.py          # tqdm progress bars with non-TTY fallback
     docker_extract.py    # Layer extraction utilities

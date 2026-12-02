@@ -428,12 +428,25 @@ Behaviour:
   `--upstream-check-interval` is the lever for a HEAD-heavy workload:
   within the interval a HEAD is answered from the cache without
   touching upstream or the semaphore.
+- A reference which is a digest rather than a tag
+  (`/v2/name/manifests/sha256:...`, which containerd and Kubernetes
+  request routinely) is never checked. A digest names immutable
+  content, so upstream cannot answer it with anything other than what
+  downstream already holds: a downstream hit on one is a hit by
+  definition, with no upstream request at all. Checking it would spend
+  a probe which can never report a change, and the first request for
+  each digest -- which has no freshness record -- would be
+  unverifiable and re-fetch the whole image for nothing.
 - A failure during a HEAD is answered as a 404, as it was before
   freshness checking existed, but the region that covers is now the
   whole read path. Such a failure is logged at warning level and
   counted in `images_failed`, so a silently 404-ing HEAD is
   diagnosable rather than indistinguishable from a tag which does not
-  exist.
+  exist. The GET path guards the same region for the same reason and
+  answers 502: left unguarded, a non-404 failure from either
+  downstream probe escaped the handler to `ThreadingHTTPServer`, so
+  the client saw a dropped connection rather than a status and
+  `images_failed` did not account for it.
 - The shutdown summary includes a count of stale re-fetches
   (`pull_cache_stale`), counted once per re-fetch by both manifest
   handlers. It counts every re-fetch the freshness check provoked and
@@ -450,15 +463,28 @@ Behaviour:
   HEAD-heavy traffic.
 - The freshness probe is a credentialed request to upstream built from
   the repository and reference the client's own path supplied, so
-  `_parse_v2_path()` validates both halves against the registry API's
-  grammar -- repository components of `[a-z0-9]+` joined by `.`, `_`,
-  `__` or runs of `-`, and a reference which is either a tag or a
-  digest -- and returns `('unknown', 'unknown')` for anything else.
-  That is not cosmetic: httpx resolves dot segments before sending, so
-  a path component of `..` does not reach the registry as a literal,
-  it moves the request elsewhere on that host. The same two halves
-  also build the downstream manifest and blob URLs, which is why the
-  check is where they are extracted rather than at the probe.
+  `V2PathMixin._parse_v2_path()` in `occystrap/proxy_paths.py`
+  validates both halves against the registry API's grammar:
+  repository components of `[a-z0-9]+` joined by `.`, `_`, `__` or
+  runs of `-`, the whole repository name bounded at 255 characters,
+  and a reference which is either a tag or a digest. Anything else
+  returns `(None, None)`. That is not cosmetic: httpx resolves dot
+  segments before sending, so a path component of `..` does not reach
+  the registry as a literal, it moves the request elsewhere on that
+  host. The same two halves also build the downstream manifest and
+  blob URLs, which is why the validation is where they are extracted
+  rather than at the probe -- one place keeps every URL builder safe,
+  where otherwise each would have to remember.
+- The rejection is `(None, None)` rather than a placeholder
+  repository name because every name the grammar admits is also a
+  repository a client may legitimately ask for, so a placeholder
+  leaves the callers unable to tell a rejection from a real request
+  for that name. Each handler answers the rejection itself, before
+  anything is asked of downstream or upstream: 400 from the manifest
+  PUT, and 404 from the manifest and blob GET and HEAD handlers. A
+  rejected PUT answered any other way is pushed to downstream under
+  the placeholder's name and the client is told 201; a rejected GET
+  spends a `--concurrency` slot and an upstream round trip.
 - Staleness is decided once per request, before the per-tag pull lock
   is taken, and the verdict is not revisited under it. What the thread
   holding the lock checks instead is whether the tag's freshness

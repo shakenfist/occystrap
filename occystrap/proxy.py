@@ -26,7 +26,6 @@ import http.server
 import io
 import json
 import os
-import re
 import signal
 import socket
 import tempfile
@@ -47,6 +46,7 @@ from occystrap.pipeline import PipelineBuilder
 from occystrap.proxy_freshness import (
     FreshCacheReadMixin, FreshnessChecker,
     UpstreamManifestProbe)
+from occystrap.proxy_paths import V2PathMixin
 from occystrap.util import (
     SafeHeaderMixin, sanitize_header_value)
 
@@ -54,25 +54,6 @@ from occystrap.util import (
 LOG = logs.setup_console(__name__)
 
 COPY_BUFSIZE = 1024 * 1024  # 1MB chunks
-
-# The registry V2 API's grammar for the two client supplied halves
-# of a path. Both halves reach a URL the proxy then requests --
-# downstream's manifest and blob URLs, and the credentialed
-# upstream freshness probe -- and httpx resolves dot segments
-# before sending, so an unvalidated '..' component in either half
-# steers one of those requests, with its credentials, at an
-# unrelated path on the registry. Validating where the halves are
-# first extracted is what keeps every caller safe rather than each
-# URL builder having to remember.
-_REPO_COMPONENT = r'[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*'
-REPO_NAME_RE = re.compile(
-    r'^%s(?:/%s)*$' % (_REPO_COMPONENT, _REPO_COMPONENT))
-# A reference is a tag or a digest, because the same parser serves
-# /manifests/{tag-or-digest} and /blobs/{digest}.
-REFERENCE_RE = re.compile(
-    r'^(?:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}'
-    r'|[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[a-zA-Z0-9=_-]+)$')
-
 
 DEFAULT_MAX_CONCURRENT = 4
 
@@ -385,6 +366,7 @@ class _ProxyInput(ImageInput):
 class ProxyRegistryHandler(
         SafeHeaderMixin,
         FreshCacheReadMixin,
+        V2PathMixin,
         http.server.BaseHTTPRequestHandler):
     """HTTP handler implementing the Docker Registry V2
     push-path endpoints for the proxy.
@@ -719,6 +701,15 @@ class ProxyRegistryHandler(
         # Path: /v2/{name}/manifests/{tag}
         repo_name, tag = \
             self._parse_manifest_path(path)
+        if repo_name is None:
+            # A path the registry grammar rejects names
+            # no repository, so there is nowhere to put
+            # the manifest. Answering 400 here is what
+            # stops the pipeline pushing it somewhere
+            # else and telling the client 201.
+            self.send_response(400)
+            self.end_headers()
+            return
 
         LOG.info(
             'Received manifest for %s:%s'
@@ -831,52 +822,6 @@ class ProxyRegistryHandler(
         else:
             self.send_response(500)
             self.end_headers()
-
-    def _parse_v2_path(self, path, separator):
-        """Extract repository name and reference from
-        a V2 API path.
-
-        Strips /v2/ prefix and splits on separator
-        (e.g. '/manifests/' or '/blobs/'). Returns
-        (repo_name, reference) or ('unknown', 'unknown')
-        if the path doesn't match, which the handlers
-        go on to treat as a repository that holds
-        nothing.
-
-        Both halves are checked against the registry
-        API's grammar before being returned, because
-        every caller interpolates them into a URL the
-        proxy then requests. 'unknown' is a literal
-        the grammar itself admits, so a rejected path
-        cannot reach a URL anything else does.
-        """
-        rest = path
-        if rest.startswith('/v2/'):
-            rest = rest[4:]
-
-        parts = rest.split(separator)
-        if len(parts) != 2:
-            return ('unknown', 'unknown')
-
-        repo_name, reference = parts
-        if not REPO_NAME_RE.match(repo_name) or \
-                not REFERENCE_RE.match(reference):
-            LOG.warning(
-                'Rejecting V2 path which is not a valid '
-                'repository and reference: %s', path)
-            return ('unknown', 'unknown')
-
-        return (repo_name, reference)
-
-    def _parse_manifest_path(self, path):
-        """Extract repository name and tag from
-        manifest path.
-
-        Path format: /v2/{name}/manifests/{tag}
-        where {name} can contain slashes.
-        """
-        return self._parse_v2_path(
-            path, '/manifests/')
 
     def _build_output_pipeline(self, repo_name, tag):
         """Build the output pipeline (filters + writer)
@@ -1106,6 +1051,15 @@ class ProxyRegistryHandler(
         """
         repo_name, tag = (
             self._parse_manifest_path(path))
+        if repo_name is None:
+            # Answered before anything is asked of
+            # downstream or upstream: a rejected path
+            # must not spend a --concurrency slot or an
+            # upstream round trip.
+            self.send_response(404)
+            self.end_headers()
+            return
+
         # Push-only mode: answer post-push verification from the
         # session cache, otherwise 404. With pull-through we never
         # consult the cache (it holds the unfiltered pushed bytes).
@@ -1132,8 +1086,25 @@ class ProxyRegistryHandler(
             self.end_headers()
             return
 
-        resp, verdict = self._fresh_downstream_response(
-            repo_name, tag, 'GET', fetch_on_miss=True)
+        try:
+            resp, verdict = (
+                self._fresh_downstream_response(
+                    repo_name, tag, 'GET',
+                    fetch_on_miss=True))
+        except Exception as e:
+            # The HEAD handler has always guarded this
+            # call and the GET path needs it for the
+            # same reason: a non-404 failure from
+            # either downstream probe, or a bad
+            # freshness record, would otherwise leave
+            # do_GET for ThreadingHTTPServer to render
+            # as a dropped connection instead of the
+            # 502 below, with nothing counted in
+            # images_failed.
+            LOG.warning(
+                'GET of %s:%s failed, answering 502:'
+                ' %s', repo_name, tag, e)
+            resp, verdict = None, 'failed'
 
         if verdict == 'stale':
             with self.state.lock:
@@ -1163,16 +1134,6 @@ class ProxyRegistryHandler(
             self.state.images_pulled += 1
         self._proxy_downstream_response(resp)
 
-    def _parse_blob_path(self, path):
-        """Extract repository name and digest from
-        blob path.
-
-        Path format: /v2/{name}/blobs/{digest}
-        where {name} can contain slashes.
-        """
-        return self._parse_v2_path(
-            path, '/blobs/')
-
     def _handle_pull_blob(self, path):
         """Handle GET /v2/{name}/blobs/{digest} for
         pull-through.
@@ -1186,6 +1147,10 @@ class ProxyRegistryHandler(
 
         repo_name, digest = (
             self._parse_blob_path(path))
+        if repo_name is None:
+            self.send_response(404)
+            self.end_headers()
+            return
 
         downstream_img = (
             self._get_downstream_image(repo_name))
@@ -1216,6 +1181,11 @@ class ProxyRegistryHandler(
         """
         repo_name, tag = (
             self._parse_manifest_path(path))
+        if repo_name is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+
         # Push-only mode: answer post-push verification from the
         # session cache, otherwise 404. With pull-through we never
         # consult the cache (it holds the unfiltered pushed bytes).
@@ -1290,6 +1260,10 @@ class ProxyRegistryHandler(
         """
         repo_name, digest = (
             self._parse_blob_path(path))
+        if repo_name is None:
+            self.send_response(404)
+            self.end_headers()
+            return
 
         downstream_img = (
             self._get_downstream_image(repo_name))

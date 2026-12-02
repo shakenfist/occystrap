@@ -185,7 +185,13 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
 - Docker sees 201 on success and 500 on failure
 - Repository names from the push are passed through to the downstream
   registry as-is (e.g., `localhost:5050/kolla/nova-api:latest` becomes
-  `REGISTRY/kolla/nova-api:latest`)
+  `REGISTRY/kolla/nova-api:latest`), but they must first satisfy the
+  registry V2 API's grammar: lowercase components joined by `.`, `_`,
+  `__` or runs of `-`, a whole name of at most 255 characters, and a
+  reference which is a tag of at most 128 characters or a digest. A
+  path which does not is rejected with a 400 on the push path and a
+  404 on the pull path, before anything is sent to the downstream or
+  upstream registry
 - On the push path, manifest lists (multi-arch) are rejected with a 400
   (single-platform only). The pull path (`--upstream`) has no such check:
   it silently resolves a manifest list to the single platform matching
@@ -217,6 +223,10 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
     `0` therefore adds an upstream round trip to every cached pull: a
     small non-zero value such as `60` is worth setting for a
     latency-sensitive workload
+  - A manifest requested by digest rather than by tag
+    (`/v2/{name}/manifests/sha256:...`) is never checked, because a
+    digest names immutable content: if downstream holds it, it is
+    current by definition and no upstream request is made
   - If upstream cannot be reached for a check, the cached content is
     served rather than an error, so an upstream outage does not take
     the cache down with it. A check which failed still counts as a

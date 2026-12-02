@@ -346,10 +346,15 @@ class TestProxyFreshness(
         self.assertEqual(200, r.status_code)
         self.assertEqual(NEW, r.headers['Docker-Content-Digest'])
         self.assertEqual([('myimage', 'latest')], self.fetches)
-        # The Image remembers the manifest it last read, so the
-        # read-back has to be told to go and fetch again or it
-        # would serve the copy the fetch just replaced.
-        self.downstream.clear_manifest_cache.assert_called_once_with()
+        # NEW above is what the read-back returned, where the
+        # probe before the fetch returned OLD: the read-back
+        # really went to downstream. It needs no cache
+        # invalidation to do so, because it issues a raw
+        # request_url() and the Image's cached manifest is only
+        # consulted by get_manifest(), which the proxy never
+        # calls on a downstream Image.
+        self.assertEqual(
+            0, self.downstream.clear_manifest_cache.call_count)
         self.assertEqual(
             {'hits': 0, 'misses': 1, 'stale': 1, 'pulled': 1},
             self._counters())
@@ -565,6 +570,53 @@ class TestProxyFreshness(
         self.assertIn(
             'answering 404', '\n'.join(logged.output))
         self.assertEqual([], self.fetches)
+
+    def test_get_downstream_error_is_502_and_counted(self):
+        """The GET path has to guard the read path for the same
+        reason the HEAD path does. Unguarded, a non-404 failure
+        from either downstream probe left do_GET for
+        ThreadingHTTPServer to render as a dropped connection
+        rather than the 502 the handler intends, and nothing was
+        counted in images_failed -- which docs/internals.md says
+        a failed re-fetch is."""
+        self.downstream.request_url.side_effect = APIException(
+            'downstream exploded', 'GET', self.url, 500, '', {})
+        with self.assertLogs(
+                'occystrap.proxy', level='WARNING') as logged:
+            r = self.sess.get(self.url)
+        self.assertEqual(502, r.status_code)
+        self.assertEqual(1, self.state.images_failed)
+        self.assertIn(
+            'answering 502', '\n'.join(logged.output))
+        self.assertEqual([], self.fetches)
+
+    def test_a_digest_reference_is_never_checked(self):
+        """A digest names immutable content, so upstream cannot
+        answer it with anything other than what downstream holds.
+        Checking it would spend an upstream HEAD which can never
+        report a change, and the first request for each digest --
+        which has no freshness record -- would be unverifiable and
+        re-fetch the whole image for nothing."""
+        url = '%s/v2/myimage/manifests/%s' % (self.base, OLD)
+        for method in (self.sess.get, self.sess.head):
+            r = method(url)
+            self.assertEqual(200, r.status_code)
+        self.assertEqual(0, self.probe.call_count)
+        self.assertEqual([], self.fetches)
+        # One hit and one pull from the GET; the HEAD leaves the
+        # pull counters alone as it does for any other verdict.
+        self.assertEqual(
+            {'hits': 1, 'misses': 0, 'stale': 0, 'pulled': 1},
+            self._counters())
+
+    def test_a_digest_reference_downstream_lacks_is_fetched(self):
+        """The short circuit is for a hit only: a digest
+        downstream does not hold still has to be fetched."""
+        self.held['digest'] = None
+        url = '%s/v2/myimage/manifests/%s' % (self.base, OLD)
+        r = self.sess.get(url)
+        self.assertEqual(200, r.status_code)
+        self.assertEqual([('myimage', OLD)], self.fetches)
 
     def test_upstream_check_failure_serves_cache(self):
         self.state.freshness.record('myimage', 'latest', OLD)

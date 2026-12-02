@@ -560,3 +560,80 @@ read path's second freshness check and no longer have a line to mutate.
 The mutants are at `scratchpad/mutants-round2.json` in the session scratch
 directory, which is not durable; the eleven claims are listed on the pull
 request.
+
+**Review round 3 (2026-12-02).** Two `fix` items, both consequences of
+earlier rounds' own additions rather than of the original change -- which
+is the shape the loop is supposed to catch, and what made the round worth
+running.
+
+The first is a lesson about sentinels. Round 2 added `_parse_v2_path()`
+validation and expressed a rejection as `('unknown', 'unknown')`,
+reasoning that the sentinel had to be a pair the grammar itself admits so
+that a rejected path could not build a URL nothing else could. That
+reasoning is sound about the *probe* and wrong about the *callers*:
+`unknown` is also a repository a client may legitimately ask for, so no
+caller could tell a rejection from a real request for it. The manifest PUT
+therefore pushed a grammar-rejected image into downstream under that name
+and answered 201, where before the validation existed the raw name reached
+downstream and was refused -- a security check left the push path less
+safe than it found it. The rejection is now `(None, None)`, not a name at
+all, and each of the five handlers answers it before anything is asked of
+downstream or upstream: 400 from the PUT, 404 from the manifest and blob
+GET and HEAD. The generalisable rule: a sentinel drawn from the value
+space it signals about cannot be distinguished from a legitimate value, so
+make it unrepresentable rather than merely unlikely.
+
+The second is an asymmetry round 1 introduced. Round 1 wrapped the HEAD
+handler's call to the shared read path in a try/except so a failure is
+logged and counted rather than silently rendered as "this tag does not
+exist", and left the GET handler calling the same helper bare. A non-404
+failure from either downstream probe therefore escaped `do_GET` to
+`ThreadingHTTPServer`, which the client saw as a dropped connection rather
+than the 502 the handler intends, and `images_failed` did not account for
+it -- contradicting what `docs/internals.md` says that counter covers. The
+GET path now guards the same region.
+
+Three `consider` items about code this phase added were taken. A manifest
+requested by digest rather than by tag is no longer freshness checked at
+all: a digest names immutable content, so a downstream hit on one is a hit
+by definition, where before it spent an upstream probe that could never
+report a change and -- on the first request for each digest, which has no
+record -- re-fetched the whole image. containerd and Kubernetes request
+manifests by digest routinely, so that was a regression against the
+pre-change behaviour for a common client rather than a latency nicety. The
+path regexes anchor with `\Z` rather than `$`, which in Python also
+matches before a trailing newline, and the whole repository name is now
+bounded at the 255 characters the registry spec gives. And the read-back's
+`clear_manifest_cache()` call was removed: it resets only the fields
+`get_manifest()` consults, which the proxy never calls on a downstream
+`Image`, so the call could not affect what the read-back saw and the test
+asserting it pinned a no-op as though it were the mechanism.
+
+The documentation item was taken as one sentence: AGENTS.md's pull-through
+bullet is a factual description of the proxy's control flow, and after
+round 1 it described a cache hit as unconditional and did not mention
+`proxy_freshness.py` at all.
+
+Declined, with a reason on the pull request: the `upstream_probe` setter's
+asymmetry with its getter, which is cosmetic and has no production caller.
+
+The round's changes took `proxy.py` to 1,557 lines, over the ratchet's
+1,500-line threshold, so the V2 path grammar and its parser moved to
+`occystrap/proxy_paths.py` as `V2PathMixin` -- the same answer round 2 gave
+when the freshness code did this, and for the same reason: the module is a
+coherent unit (the whole answer to "is this a path this proxy will act
+on?") rather than an arbitrary cut to buy lines. `proxy.py` finished at
+1,461, below the 1,485 it started this round at, so the baseline still
+needs no entry for it.
+
+Eleven mutants over this round's changes. One survived first time, and is the
+round's own lesson about enumerating a class rather than an instance:
+reverting the *grammar* rejection to a placeholder name was caught, but
+reverting the *split-count* rejection -- the parser's other return, for a
+path with no separator or with two of them -- was not, because every
+handler-level test used a grammar-rejected path. A second separator does
+reach a handler, since the router dispatches on `/manifests/` appearing
+anywhere in the path, so the gap was reachable. Both shapes are now driven
+through all five handlers, both are logged, and the mutant is killed. The
+rig is at `scratchpad/mutate.sh` in the session scratch directory, which is
+not durable; the eleven claims are listed on the pull request.
