@@ -176,6 +176,7 @@ jobs:
       - name: Run a local docker registry to talk to, and populate it with test data
         run: |
           docker run -d -p 5000:5000 --restart=always --name registry mirror.gcr.io/registry:2
+          docker run -d -p 5001:5000 --restart=always --name registry-downstream mirror.gcr.io/registry:2
           cd deploy/occystrap_ci/testdata
           start_dir=$(pwd)
 
@@ -193,6 +194,10 @@ jobs:
             docker tag mirror.gcr.io/library/$img:latest localhost:5000/library/$img:latest
             docker push localhost:5000/library/$img:latest
           done
+
+          # The pull-through tests each need their own tag. The step has
+          # cd'd into the testdata directory by now, so use an absolute path.
+          "${GITHUB_WORKSPACE}/tools/push-pull-through-tags.sh" localhost:5000
 
       - name: Run functional tests
         run: |
