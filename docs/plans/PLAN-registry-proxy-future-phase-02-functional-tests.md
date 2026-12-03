@@ -381,16 +381,34 @@ Falsifiable items:
       `tests/test_proxy_streaming.py`, and
       `git diff develop -- occystrap/proxy.py` being a one-line
       change. Recorded as issue #217.
-* [ ] `tools/source-size-baseline` is unmodified, and
-      `wc -l occystrap/proxy.py occystrap/main.py` still reports
-      fewer than 1500 lines each.
+* [x] **Revised during review round 2.** This item originally
+      required `tools/source-size-baseline` to be unmodified and
+      `wc -l occystrap/proxy.py occystrap/main.py` to report fewer
+      than 1500 lines each, on the reasoning that a phase of tests
+      should not grow production source at all. It held until the
+      round 2 `fix` item, which is in `occystrap/proxy.py`: the
+      change and the rationale around it took the file from 1471 to
+      1520 lines, across the ratchet's 1500-line threshold, so an
+      entry had to be added by hand. The ratchet's own message says
+      deleting comments to get under a threshold is not a fix, and
+      splitting a 1500-line request handler is not review-round
+      work. The revised requirement is that the baseline gains
+      exactly one entry, `1520 occystrap/proxy.py`, that
+      `occystrap/main.py` is still under the threshold, and that the
+      pull request says why the file grew rather than split.
 * [ ] `docker run -d -p 5001:5000 --name registry-downstream` appears
       in `.github/workflows/functional-tests.yml`, and
       `grep -c 'runs-on' .github/workflows/functional-tests.yml` is
       unchanged with `vm, debian-13, m` still on line 94.
-* [ ] The tag lists agree. Verify with:
-      `diff <(grep -o "pt-[a-z]*" tools/push-pull-through-tags.sh | sort -u) <(grep -o "pt-[a-z]*" deploy/occystrap_ci/tests/test_pull_through.py | sort -u)`
-      printing nothing.
+* [x] **Revised during review round 2.** The tag lists agree, and
+      this is no longer checked by hand. The original item was a
+      `diff` of two `grep -o "pt-[a-z]*"` runs, which nothing
+      executed; round 2 raised that. `TagListTestCase` in
+      `deploy/occystrap_ci/tests/test_pull_through.py` now reads the
+      script's `for tag in ...` loop and asserts it equals
+      `PULL_THROUGH_TAGS`, so the revised requirement is that the
+      test exists and that adding a tag to either side alone fails
+      it.
 * [ ] Each of the five tests uses a distinct tag, and no two use the
       same one. The `diff` above plus five tests means a bijection;
       confirm by reading.
@@ -404,9 +422,17 @@ Falsifiable items:
       summary line is not found. Verify by pointing its regex at a
       string that cannot match and confirming a test errors.
 * [ ] The five tests pass against two real registries on this host:
-      `cd deploy && stestr run test_pull_through` reports 5 passing,
-      with registries on 5000 (populated, including the `pt-*` tags)
-      and 5001 (started empty).
+      `cd deploy && stestr run test_pull_through` reports 5 passing
+      (6 from review round 2, which added `TagListTestCase`, the one
+      test in the module that needs no registry), with registries on
+      5000 (populated, including the `pt-*` tags) and 5001 (started
+      empty). Run it with
+      `PYTHONPATH=$(git rev-parse --show-toplevel)`: `stestr` runs
+      from `deploy/`, so without it the suite imports whichever
+      `occystrap` is installed, which on a machine with several
+      worktrees and an editable install is another tree entirely.
+      Round 2 hit exactly that and watched the suite report the
+      already-fixed `iter_content` bug from the primary clone.
 * [ ] **Inversion:** forcing the freshness verdict to miss in
       `occystrap/proxy.py` makes `test_cache_hit_on_second_pull`
       fail, and no other test in the new module fails. Restore the
@@ -543,3 +569,52 @@ environment -- the `urllib` opener above covered only the harness's
 own requests. With `http_proxy` set to a dead address all five
 tests pass; with the `no_proxy` removed from a copy of the tree, all
 five fail.
+
+**Review round 2.** One `fix` item, also real, and also something
+the round 1 fix had made reachable rather than something new:
+`_handle_pull_blob` guarded the fetch *and* the streaming copy with
+one `except Exception: send_response(404)`, so a failure part way
+through a blob appended a second status line to bytes the client was
+reading as blob content. Before the `iter_bytes` fix every request
+failed on its first line of iteration, so this path was never
+reached with a body already sent.
+
+It is fixed in `_proxy_downstream_response` rather than in the
+handler the review named. The reviewer suggested narrowing the
+caller's `try`, which fixes the one caller; putting the handling
+where "the headers have already gone out" is known means no caller
+can answer a half-sent response, and it gives the manifest path --
+which guarded nothing and would have raised into a socketserver
+traceback -- the same logged, connection-closing behaviour. Both
+callers' guards are narrowed to the fetch as well, so the code reads
+the way it behaves. That narrowing is not separately testable once
+the copy absorbs its own failures, and no test here claims it is.
+
+Sweeping the class found a second instance the review had not:
+`_handle_head_blob` had the same shape, with `send_response(200)`
+and its headers inside the broad `try`. There is no body on that
+path, but the status line and the headers share one buffer which
+`end_headers()` flushes, so a 404 sent from among them arrives as a
+second status line too. Both were narrowed together.
+
+Eight mutants, each killed by a named test, with a control run on an
+unmutated copy first -- which earned its place immediately: the
+first run of the mutation script used `python3` rather than the
+virtualenv's `python`, so every test failed on an `ImportError` and
+every mutation was reported as killed. The eighth mutant restores
+the reported defect exactly rather than approximating it, and that
+in turn found that the test's status-line scan missed the second
+status line, because it is written straight onto the end of a body
+with no CRLF in front of it -- which is precisely what makes a
+client read it as content. The scan now searches the bytes rather
+than splitting them into lines.
+
+The round also took five `consider` items, all of them consistency
+windows this phase itself opened: the mirrored tag list is now a
+test rather than a `diff` in this file, the readiness poll notices a
+proxy that exited, both reader-thread joins report a timeout as
+their own failure, the fixture script checks its one precondition
+under `set -euo pipefail`, and `docs/development.md` no longer says
+the downstream must start empty when the tests were deliberately
+written not to need it -- verified by running the suite twice
+against a downstream the first run populated.

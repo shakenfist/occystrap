@@ -48,6 +48,17 @@ PULL_THROUGH_TAGS = (
 (TAG_SERVES, TAG_POPULATES, TAG_FILTER,
  TAG_BLOB, TAG_CACHEHIT) = PULL_THROUGH_TAGS
 
+# The script which pushes those tags, and the loop in it which names
+# them. TagListTestCase below is what makes the mirror an assertion
+# instead of a comment: a tag this module names and the script does
+# not is not a clean missing fixture, it is a pull which falls through
+# to upstream, 404s, and looks like a proxy bug.
+TAG_SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    '..', '..', '..', 'tools', 'push-pull-through-tags.sh')
+SCRIPT_TAG_RE = re.compile(
+    r'^for tag in (.+); do$', re.MULTILINE)
+
 # The registries CI starts. The overrides exist so the suite can be run
 # against registries on other ports, on a machine where these are taken.
 UPSTREAM = os.environ.get('OCCYSTRAP_CI_UPSTREAM', 'localhost:5000')
@@ -131,6 +142,13 @@ def _kill_proxy(proxy):
     except subprocess.TimeoutExpired:
         LOG.warning('Proxy survived SIGKILL')
     proxy.reader.join(timeout=10)
+    # Warned rather than raised: this runs as a test cleanup, where an
+    # exception would replace whatever the test was actually failing
+    # for. The reader is a daemon thread, so leaving it is harmless.
+    if proxy.reader.is_alive():
+        LOG.warning(
+            'Proxy output reader did not finish; its captured output'
+            ' may be incomplete')
 
 
 def _start_proxy(downstream, upstream=None, filters=()):
@@ -210,9 +228,22 @@ def _start_proxy(downstream, upstream=None, filters=()):
                     return proxy
         except (urllib.error.URLError, OSError):
             pass
+        # As in the startup loop above: a proxy which printed its
+        # listening line and then exited -- a downstream it cannot
+        # authenticate against, an unhandled error in the serving
+        # setup -- would otherwise spin here for the full timeout and
+        # be reported as a probe that never answered, which points at
+        # this loop rather than at the exit.
+        if proc.poll() is not None:
+            break
         time.sleep(0.1)
 
+    returncode = proc.poll()
     _kill_proxy(proxy)
+    if returncode is not None:
+        raise ProxyHarnessError(
+            'Proxy exited with status %d before answering GET /v2/.'
+            ' Output:\n%s' % (returncode, proxy.output()))
     raise ProxyHarnessError(
         'Proxy did not answer GET /v2/ within %d seconds.'
         ' Output:\n%s' % (READY_TIMEOUT, proxy.output()))
@@ -237,6 +268,17 @@ def _stop_proxy(proxy):
             % (STOP_TIMEOUT, proxy.output()))
     proxy.reader.join(timeout=10)
 
+    # The process has exited, so its pipe is at EOF and the reader
+    # should have finished immediately. If it has not, the summary may
+    # simply not have been appended yet, and the scan below would
+    # report a proxy which printed no counters -- blaming the proxy
+    # for a harness which stopped listening.
+    if proxy.reader.is_alive():
+        raise ProxyHarnessError(
+            'Proxy output reader did not finish within 10 seconds of'
+            ' the proxy exiting, so its output may be incomplete.'
+            ' Output so far:\n%s' % proxy.output())
+
     for line in proxy.lines:
         match = SUMMARY_RE.search(line)
         if match:
@@ -252,6 +294,31 @@ def _stop_proxy(proxy):
     raise ProxyHarnessError(
         'Proxy printed no shutdown summary. Output:\n%s'
         % proxy.output())
+
+
+class TagListTestCase(testtools.TestCase):
+    """Check the two copies of the per-test tag list agree."""
+
+    def test_script_pushes_exactly_the_tags_the_tests_use(self):
+        """The script's tag loop matches PULL_THROUGH_TAGS.
+
+        Needs neither Docker nor a registry, so it runs wherever this
+        module is collected and fails before any test has to make
+        sense of a 404 from upstream.
+        """
+        with open(TAG_SCRIPT) as f:
+            loops = SCRIPT_TAG_RE.findall(f.read())
+
+        self.assertEqual(
+            1, len(loops),
+            'expected exactly one "for tag in ...; do" line in %s,'
+            ' found %d -- this check cannot read the tag list'
+            ' otherwise' % (TAG_SCRIPT, len(loops)))
+        self.assertEqual(
+            list(PULL_THROUGH_TAGS), loops[0].split(),
+            'the tag list in %s and PULL_THROUGH_TAGS here must'
+            ' agree: a test may only use a tag the script pushes'
+            % TAG_SCRIPT)
 
 
 class PullThroughTestCase(testtools.TestCase):

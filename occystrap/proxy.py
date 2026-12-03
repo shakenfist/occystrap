@@ -1042,6 +1042,18 @@ class ProxyRegistryHandler(
         whose body was already read -- the manifest
         path's -- is a no-op, so both call sites can
         leave it here.
+
+        A failure once this has started -- a
+        downstream read error, or a client which hung
+        up -- is caught here rather than raised: the
+        200 and the headers have gone out, so there is
+        no response left to report it in, and a caller
+        which answered with a status of its own would
+        write a second status line into the middle of
+        the body. The client is left with a short body
+        and a closed connection, which is how a
+        truncated transfer is signalled. Callers
+        therefore guard the fetch, not the copy.
         """
         try:
             self.send_response(200)
@@ -1049,6 +1061,12 @@ class ProxyRegistryHandler(
             self.end_headers()
             for chunk in resp.iter_bytes(COPY_BUFSIZE):
                 self.wfile.write(chunk)
+        except Exception as e:
+            LOG.warning(
+                'Copy of a downstream response failed'
+                ' after it had started, closing the'
+                ' connection: %s', e)
+            self.close_connection = True
         finally:
             resp.close()
 
@@ -1169,13 +1187,22 @@ class ProxyRegistryHandler(
         blob_url = self._downstream_blob_url(
             repo_name, digest)
 
+        # Only the fetch is guarded: a 404 can only be
+        # sent while the response has not started, and
+        # the copy below reports its own failures.
         try:
             resp = downstream_img.request_url(
                 'GET', blob_url, stream=True)
-            self._proxy_downstream_response(resp)
-        except Exception:
+        except Exception as e:
+            LOG.warning(
+                'Blob fetch of %s from downstream'
+                ' failed, answering 404: %s',
+                digest, e)
             self.send_response(404)
             self.end_headers()
+            return
+
+        self._proxy_downstream_response(resp)
 
     def _handle_head_manifest(self, path):
         """Handle HEAD /v2/{name}/manifests/{ref}.
@@ -1282,22 +1309,34 @@ class ProxyRegistryHandler(
         blob_url = self._downstream_blob_url(
             repo_name, digest)
 
+        # Narrowed as in _handle_pull_blob: there is no
+        # body here, but send_response() and
+        # send_header() share one buffer which
+        # end_headers() flushes, so a 404 sent from
+        # among them reaches the client as a second
+        # status line.
         try:
             resp = downstream_img.request_url(
                 'HEAD', blob_url)
-            self.send_response(200)
-            self.send_header(
-                'Docker-Content-Digest',
-                sanitize_header_value(digest))
-            cl = resp.headers.get('Content-Length')
-            if cl:
-                self.send_header(
-                    'Content-Length',
-                    sanitize_header_value(cl))
-            self.end_headers()
-        except Exception:
+        except Exception as e:
+            LOG.warning(
+                'Blob HEAD of %s against downstream'
+                ' failed, answering 404: %s',
+                digest, e)
             self.send_response(404)
             self.end_headers()
+            return
+
+        self.send_response(200)
+        self.send_header(
+            'Docker-Content-Digest',
+            sanitize_header_value(digest))
+        cl = resp.headers.get('Content-Length')
+        if cl:
+            self.send_header(
+                'Content-Length',
+                sanitize_header_value(cl))
+        self.end_headers()
 
 
 class _KeepAliveHTTPServer(
@@ -1377,6 +1416,11 @@ def run_proxy(listen_host, listen_port,
     server.proxy_state = state
 
     addr = server.server_address
+    # Wording is a test contract: LISTENING_RE in
+    # deploy/occystrap_ci/tests/test_pull_through.py
+    # reads the bound port out of this message, which
+    # is the only place the proxy reports it. Reword
+    # it and that regex changes too.
     LOG.info(
         'Proxy registry listening on %s:%d',
         addr[0], addr[1])
@@ -1445,6 +1489,11 @@ def run_proxy(listen_host, listen_port,
     if layer_cache:
         layer_cache.save()
 
+    # A test contract too: SUMMARY_RE in the same file
+    # reads the cache counters out of this message,
+    # which is the only place the proxy reports them
+    # (a /stats endpoint is deferred work in
+    # docs/plans/PLAN-registry-proxy-future.md).
     LOG.info(
         'Proxy stopped. Pushed %d images'
         ' (%d failed). Pulled %d images'

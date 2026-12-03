@@ -124,10 +124,23 @@ The images come from `mirror.gcr.io` rather than Docker Hub because that
 is what CI uses, which avoids both Hub's rate limits and the proxy
 problems the workflow records.
 
+`stestr` runs from `deploy/`, so the `occystrap` these tests import is
+whichever one is installed, which need not be the tree being edited: an
+editable install pointing at another clone or worktree is tested instead,
+silently and successfully. Prefix the run with
+`PYTHONPATH=$(git rev-parse --show-toplevel)` to be sure the tests
+exercise this checkout. CI does not have the problem, because it installs
+the pull request's own tree.
+
 The script takes the upstream registry as its first argument, defaulting
-to `localhost:5000`. The downstream registry must start empty for the
-cache assertions to be exercised from a clean state; recreating its
-container resets it. If port 5000 or 5001 is already taken, set
+to `localhost:5000`. The downstream registry starts empty in CI, and
+recreating its container resets it, but a second local run against a
+downstream that is already populated is still valid: each test starts
+its own proxy, a fresh proxy holds no freshness record for a tag the
+downstream has cached, and so re-fetches it -- which is why the cache
+assertions name `hits` and `misses` and leave `stale` alone. The test
+module says so at each assertion and is the authority. If port 5000 or
+5001 is already taken, set
 `OCCYSTRAP_CI_UPSTREAM` and `OCCYSTRAP_CI_DOWNSTREAM` to override the
 two registry locations, for example
 `OCCYSTRAP_CI_UPSTREAM=localhost:5100 OCCYSTRAP_CI_DOWNSTREAM=localhost:5101`,
