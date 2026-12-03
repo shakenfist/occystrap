@@ -362,10 +362,25 @@ Falsifiable items:
 * [ ] `pre-commit run --all-files` passes, including `shellcheck` on
       the new `tools/` script, `source-size-ratchet`,
       `check-log-levels`, `tox -eflake8` and `tox -epy3`.
-* [ ] `git diff develop --stat` shows **no** file under
-      `occystrap/` changed. This phase adds tests and CI plumbing
-      only; a production change means a decision was quietly
-      reversed.
+* [x] **Revised during implementation.** This item originally
+      required `git diff develop --stat` to show no file under
+      `occystrap/` changed, on the reasoning that this phase adds
+      tests and CI plumbing only and a production change would mean
+      a decision had been quietly reversed. The first run of the
+      new functional tests then found that
+      `_proxy_downstream_response` iterated an httpx response with
+      the `requests` API, so every serve from the downstream cache
+      failed and the client got a truncated body. The phase cannot
+      pass its own tests without that fix, so the criterion was put
+      to the operator rather than worked around, and the revised
+      requirement is that the only production change is that one
+      call and the tests that cover it. Verify with
+      `git diff develop --stat -- occystrap/` listing exactly
+      `proxy.py`, `tests/test_proxy.py`,
+      `tests/test_proxy_freshness.py` and
+      `tests/test_proxy_streaming.py`, and
+      `git diff develop -- occystrap/proxy.py` being a one-line
+      change. Recorded as issue #217.
 * [ ] `tools/source-size-baseline` is unmodified, and
       `wc -l occystrap/proxy.py occystrap/main.py` still reports
       fewer than 1500 lines each.
@@ -396,9 +411,15 @@ Falsifiable items:
       `occystrap/proxy.py` makes `test_cache_hit_on_second_pull`
       fail, and no other test in the new module fails. Restore the
       file afterwards.
-* [ ] **Inversion:** making the downstream push a no-op makes
-      `test_pull_through_populates_downstream` fail. Restore the
-      file afterwards.
+* [x] **Inversion:** making the downstream push a no-op makes
+      `test_pull_through_populates_downstream` fail. Run against a
+      mutated copy, never the checkout. Note the limit found in
+      doing so: it fails at the pull with a 502 rather than at its
+      own downstream assertion, because the proxy serves a pull by
+      reading back what it wrote, so the write cannot be broken in
+      isolation and the test cannot distinguish a write that never
+      happened from one it could not read back. The assertion is
+      still the right one.
 * [ ] `docs/development.md` describes both registries, and no fact
       about which port is populated is stated differently there and
       in the workflow.
@@ -428,3 +449,73 @@ operator before writing it: specifically the return value of
 `_start_proxy` and `_stop_proxy`, and whether Decision 2's stats
 parsing stands or the `/stats` endpoint should be pulled into scope
 after all.
+
+## Execution notes
+
+Implemented 2026-12-03 and 2026-12-04 (AEDT), one sub-agent per
+step, run sequentially: every step writes to the same worktree and
+most run `tox` or `pre-commit`, which cannot overlap in one tree.
+Each step was reviewed in the management session against its diff
+rather than its report, and committed there.
+
+**Back brief answers.** Decision 2 stands: the cache counters are
+parsed from the proxy's shutdown summary and no `/stats` endpoint
+was built. The harness interface is as the plan proposed --
+`_start_proxy` returns an object carrying the port, the process and
+the captured output, and `_stop_proxy` returns the parsed counters
+and raises when the summary line is missing. The sub-agents were
+given permission to write to GitHub. This session was given
+permission to push and open the pull request once the definition of
+done passed.
+
+**The phase found a production bug on its first real run, and
+fixing it was pulled into scope.** `_proxy_downstream_response`
+iterated the downstream response with `iter_content()`, the
+`requests` API, on what `util.request_url()` returns as an httpx
+response. Every serve from the downstream cache therefore raised
+`AttributeError` after the headers had gone out, and the client got
+a truncated body; pull-through only appeared to work when it went
+to upstream instead. Broken by `db9e826` (2026-03-24), which
+rewrote `occystrap/util.py` and did not touch `occystrap/proxy.py`,
+and invisible for eight months because every unit test covering
+those paths mocked `iter_content` and a `MagicMock` answers any
+attribute asked of it.
+
+This phase had scoped `occystrap/` changes out, so the decision was
+put to Michael rather than taken here; he chose to fix it in this
+phase rather than in a separate pull request, with a regression
+test a mock cannot satisfy. The fix is one word, the six mocks that
+hid it are renamed, and `occystrap/tests/test_proxy_streaming.py`
+covers it with real httpx responses and an autospec of
+`httpx.Response`, which raises for any method httpx does not
+define. Reverting the fix in a copy of the tree makes three of its
+four tests fail. Recorded as issue #217. The definition of done's
+"no file under `occystrap/` changed" item is revised accordingly;
+it was the right default and the wrong answer once the tests did
+their job.
+
+**Two smaller departures.**
+
+The registry host constants read the environment
+(`OCCYSTRAP_CI_UPSTREAM`, `OCCYSTRAP_CI_DOWNSTREAM`), defaulting to
+the CI ports. Decision 9 requires the tests to be run locally
+before being reported done, and on the development host port 5000
+is permanently held by an unrelated project's registry. The
+defaults mean CI is unaffected and the workflow needed no change.
+
+The cache counters are asserted as invariants rather than exact
+paths. The plan had the first test assert `misses == 1` and the
+cache test assert `stale == 0`. A stale re-fetch increments
+`misses` as well as `stale`, and a freshly started proxy treats a
+tag the downstream already holds as stale, so `stale` depends on
+whether the downstream started empty. The tests assert `misses`
+and `hits` and leave `stale` alone, which holds either way. The
+management session first proposed `misses + stale == 1` here and
+was wrong; the step 2 sub-agent measured the counters and corrected
+it.
+
+Requests to the proxy go through a `urllib` opener with proxy
+handling disabled. Every one is to loopback, and an inherited
+`http_proxy` would send it somewhere that cannot answer. The unit
+suite has its own helper for the same reason, which the first draft
+of the harness had not matched; found in review.

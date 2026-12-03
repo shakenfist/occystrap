@@ -285,6 +285,7 @@ issue asking whether it is still live.
 | `occystrap/tests/test_registry_input_digest.py` | New: digest capture tests |
 | `occystrap/tests/test_proxy_freshness.py` | New: freshness tests |
 | `occystrap/tests/test_proxy_layer_cache.py` | New: layer cache wiring tests |
+| `occystrap/tests/test_proxy_streaming.py` | New: that downstream responses are copied with the httpx API |
 | `deploy/occystrap_ci/tests/test_pull_through.py` | New: functional pull-through tests |
 | `.github/workflows/functional-tests.yml` | Add second registry on port 5001 |
 | `tools/push-pull-through-tags.sh` | New: per-test upstream tags, so concurrent tests do not share a downstream tag |
@@ -343,6 +344,38 @@ it mattered: it discouraged running these tests before pushing
 them. Two `docker run` commands and
 `tools/push-pull-through-tags.sh` reproduce the CI fixture on any
 host with Docker.
+
+## Bugs fixed during this work
+
+### Pull-through served a truncated body from the cache
+
+`_proxy_downstream_response` iterated the downstream registry's
+response with `iter_content()`, the `requests` API, on what
+`util.request_url()` returns as an httpx response. The call raised
+`AttributeError` after the status line and headers had already been
+sent, so every serve from the downstream cache failed and the
+client received a truncated body. Both pull-through read paths
+reach it, which means pull-through only ever appeared to work when
+it went to upstream instead.
+
+Broken by `db9e826` (2026-03-24, "Replace requests with httpx for
+HTTP/2 and pooling"), which rewrote `occystrap/util.py` and did not
+touch `occystrap/proxy.py`. It survived eight months because every
+unit test covering those paths mocked `iter_content`, and a
+`MagicMock` answers whatever attribute it is asked for, so the
+tests passed against a response API that does not exist.
+
+Found by phase 2's functional tests on their first run against
+real registries, which is the case for writing them. Fixed in
+phase 2 as a deliberate exception to its own scope, with
+`occystrap/tests/test_proxy_streaming.py` covering it using real
+httpx responses and an autospec of `httpx.Response` that raises
+for any method httpx does not define. Recorded as issue #217.
+
+The general lesson is worth keeping: a `MagicMock` standing in for
+a library object will satisfy an API that library does not have,
+so a mock is not evidence that a call is right. Where the shape of
+a third-party object is the thing under test, autospec it.
 
 ## Deferred Work
 
