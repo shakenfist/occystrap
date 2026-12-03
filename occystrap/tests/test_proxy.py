@@ -1346,7 +1346,7 @@ class TestPullThrough(unittest.TestCase):
             'Content-Length':
                 str(len(manifest_data)),
         }
-        mock_resp.iter_content.return_value = [
+        mock_resp.iter_bytes.return_value = [
             manifest_data]
 
         # First call is cache check (GET), succeeds
@@ -1414,7 +1414,7 @@ class TestPullThrough(unittest.TestCase):
                     'Content-Length':
                         str(len(manifest_data)),
                 }
-                resp.iter_content.return_value = [
+                resp.iter_bytes.return_value = [
                     manifest_data]
                 return resp
 
@@ -1481,7 +1481,7 @@ class TestPullThrough(unittest.TestCase):
             'Docker-Content-Digest':
                 'sha256:abc123',
         }
-        mock_resp.iter_content.return_value = [
+        mock_resp.iter_bytes.return_value = [
             blob_data]
         mock_img.request_url.return_value = mock_resp
 
@@ -1658,7 +1658,7 @@ class TestPullThrough(unittest.TestCase):
                     'Content-Length':
                         str(len(manifest_data)),
                 }
-                resp.iter_content.return_value = [
+                resp.iter_bytes.return_value = [
                     manifest_data]
                 return resp
 
@@ -1768,7 +1768,7 @@ class TestPullThrough(unittest.TestCase):
                     'Content-Length':
                         str(len(manifest_data)),
                 }
-                resp.iter_content.return_value = [
+                resp.iter_bytes.return_value = [
                     manifest_data]
                 return resp
 

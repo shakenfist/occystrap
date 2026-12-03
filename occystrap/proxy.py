@@ -1037,7 +1037,7 @@ class ProxyRegistryHandler(
         self.send_response(200)
         self._forward_headers(resp)
         self.end_headers()
-        for chunk in resp.iter_content(COPY_BUFSIZE):
+        for chunk in resp.iter_bytes(COPY_BUFSIZE):
             self.wfile.write(chunk)
 
     def _handle_pull_manifest(self, path):
