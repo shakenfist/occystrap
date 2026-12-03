@@ -4,8 +4,11 @@ These tests require two local Docker registries: a populated upstream at
 localhost:5000 holding library/busybox under each of the per-test tags
 listed below, and an empty downstream cache at localhost:5001. The CI
 workflow sets both up, and tools/push-pull-through-tags.sh pushes the tags.
+Set OCCYSTRAP_CI_UPSTREAM and OCCYSTRAP_CI_DOWNSTREAM to run against
+registries on other ports.
 """
 
+import json
 import logging
 import os
 import re
@@ -234,6 +237,21 @@ class PullThroughTestCase(testtools.TestCase):
     """Test pull-through against a populated upstream
     and an empty downstream cache."""
 
+    def _pull(self, runner, proxy, tag, path):
+        """Pull busybox at a tag through the proxy into a tarball."""
+        result = runner.invoke(cli, [
+            '--insecure',
+            'process',
+            'registry://127.0.0.1:%d/library/busybox:%s'
+            % (proxy.port, tag),
+            'tar://%s' % path,
+        ])
+        self.assertEqual(
+            0, result.exit_code,
+            'pull through the proxy failed: %s\n'
+            'proxy said:\n%s'
+            % (result.output, proxy.output()))
+
     def test_pull_through_serves_image(self):
         """An image pulled through the proxy arrives
         intact and is counted as a fetch."""
@@ -243,18 +261,7 @@ class PullThroughTestCase(testtools.TestCase):
 
         with tempfile.TemporaryDirectory() as tempdir:
             path = os.path.join(tempdir, 'busybox.tar')
-            result = runner.invoke(cli, [
-                '--insecure',
-                'process',
-                'registry://127.0.0.1:%d/library/busybox'
-                ':pt-serves' % proxy.port,
-                'tar://%s' % path,
-            ])
-            self.assertEqual(
-                0, result.exit_code,
-                'pull through the proxy failed: %s\n'
-                'proxy said:\n%s'
-                % (result.output, proxy.output()))
+            self._pull(runner, proxy, 'pt-serves', path)
 
             result = runner.invoke(cli, [
                 '--insecure',
@@ -283,3 +290,103 @@ class PullThroughTestCase(testtools.TestCase):
         self.assertEqual(
             1, stats['misses'],
             'expected one upstream fetch: %s' % stats)
+
+    def test_pull_through_populates_downstream(self):
+        """An image pulled through the proxy is
+        written to the downstream cache."""
+        proxy = _start_proxy(DOWNSTREAM, upstream=UPSTREAM)
+        self.addCleanup(_kill_proxy, proxy)
+        runner = CliRunner()
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            self._pull(runner, proxy, 'pt-populates',
+                       os.path.join(tempdir, 'busybox.tar'))
+
+        _stop_proxy(proxy)
+
+        # The downstream is read directly, with the proxy gone, so this can
+        # only succeed if the proxy wrote the image into it.
+        result = runner.invoke(cli, [
+            '--insecure',
+            'info',
+            'registry://%s/library/busybox:pt-populates' % DOWNSTREAM,
+        ])
+        self.assertEqual(
+            0, result.exit_code,
+            'image is not in the downstream cache: %s'
+            % result.output)
+
+    def test_pull_through_with_filter(self):
+        """An image pulled through a proxy running a
+        filter arrives intact."""
+        proxy = _start_proxy(
+            DOWNSTREAM, upstream=UPSTREAM,
+            filters=('normalize-timestamps',))
+        self.addCleanup(_kill_proxy, proxy)
+        runner = CliRunner()
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            path = os.path.join(tempdir, 'busybox.tar')
+            self._pull(runner, proxy, 'pt-filter', path)
+
+            result = runner.invoke(cli, [
+                '--insecure',
+                'check',
+                'tar://%s' % path,
+            ])
+            self.assertEqual(
+                0, result.exit_code,
+                'check of the filtered image failed: %s'
+                % result.output)
+
+    def test_pull_through_blob_get(self):
+        """A blob named by the proxy's manifest can be
+        fetched from the proxy over plain HTTP."""
+        proxy = _start_proxy(DOWNSTREAM, upstream=UPSTREAM)
+        self.addCleanup(_kill_proxy, proxy)
+
+        request = urllib.request.Request(
+            '%s/v2/library/busybox/manifests/pt-blob' % proxy.url,
+            headers={'Accept': 'application/vnd.docker.distribution'
+                               '.manifest.v2+json'})
+        with OPENER.open(request, timeout=60) as resp:
+            self.assertEqual(200, resp.status)
+            manifest = json.loads(resp.read())
+
+        digest = manifest['layers'][0]['digest']
+        with OPENER.open(
+                '%s/v2/library/busybox/blobs/%s' % (proxy.url, digest),
+                timeout=60) as resp:
+            self.assertEqual(200, resp.status)
+            body = resp.read()
+        self.assertNotEqual(
+            0, len(body),
+            'blob %s came back empty. proxy said:\n%s'
+            % (digest, proxy.output()))
+
+    def test_cache_hit_on_second_pull(self):
+        """A second pull of the same tag is served
+        from the downstream cache."""
+        proxy = _start_proxy(DOWNSTREAM, upstream=UPSTREAM)
+        self.addCleanup(_kill_proxy, proxy)
+        runner = CliRunner()
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            self._pull(runner, proxy, 'pt-cachehit',
+                       os.path.join(tempdir, 'first.tar'))
+            self._pull(runner, proxy, 'pt-cachehit',
+                       os.path.join(tempdir, 'second.tar'))
+
+        stats = _stop_proxy(proxy)
+
+        # The first pull is a miss however the downstream started, and the
+        # second finds the upstream digest unchanged and is served from
+        # cache. Stale re-fetches are not asserted: they count as misses
+        # too, and whether the first pull was one depends on whether an
+        # earlier run left the tag in the downstream.
+        self.assertEqual(
+            2, stats['pulled'], 'expected two images pulled: %s' % stats)
+        self.assertEqual(
+            1, stats['hits'], 'expected one cache hit: %s' % stats)
+        self.assertEqual(
+            1, stats['misses'], 'expected one upstream fetch: %s' % stats)
