@@ -112,3 +112,40 @@ class ProxyDownstreamResponseTestCase(unittest.TestCase):
         resp.iter_bytes.assert_called_once_with(COPY_BUFSIZE)
         self.assertRaises(
             AttributeError, getattr, resp, 'iter_content')
+
+    def test_streamed_response_is_closed(self):
+        """The copy returns the pooled connection.
+
+        A streaming response holds a connection out of the
+        per-thread httpx pool until it is closed, so a proxy
+        which copied a blob and never closed would exhaust the
+        pool rather than fail cleanly.
+        """
+        resp = mock.create_autospec(
+            httpx.Response, instance=True)
+        resp.headers = dict(MANIFEST_HEADERS)
+        resp.iter_bytes.return_value = [b'blob']
+
+        handler = _CapturingHandler()
+        handler._proxy_downstream_response(resp)
+
+        resp.close.assert_called_once_with()
+
+    def test_response_is_closed_when_the_copy_fails(self):
+        """A copy which raises mid-body still closes.
+
+        A downstream read error or a client which hung up is
+        exactly when the connection must go back to the pool,
+        and it is the path a `finally` exists for.
+        """
+        resp = mock.create_autospec(
+            httpx.Response, instance=True)
+        resp.headers = dict(MANIFEST_HEADERS)
+        resp.iter_bytes.side_effect = httpx.ReadError('boom')
+
+        handler = _CapturingHandler()
+        self.assertRaises(
+            httpx.ReadError,
+            handler._proxy_downstream_response, resp)
+
+        resp.close.assert_called_once_with()

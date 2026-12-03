@@ -1033,12 +1033,24 @@ class ProxyRegistryHandler(
 
     def _proxy_downstream_response(self, resp):
         """Stream a downstream registry response back
-        to the client."""
-        self.send_response(200)
-        self._forward_headers(resp)
-        self.end_headers()
-        for chunk in resp.iter_bytes(COPY_BUFSIZE):
-            self.wfile.write(chunk)
+        to the client.
+
+        The blob path hands this a streaming response,
+        which holds a connection out of the per-thread
+        httpx pool until it is closed, so the copy
+        closes it however it ends. Closing a response
+        whose body was already read -- the manifest
+        path's -- is a no-op, so both call sites can
+        leave it here.
+        """
+        try:
+            self.send_response(200)
+            self._forward_headers(resp)
+            self.end_headers()
+            for chunk in resp.iter_bytes(COPY_BUFSIZE):
+                self.wfile.write(chunk)
+        finally:
+            resp.close()
 
     def _handle_pull_manifest(self, path):
         """Handle GET /v2/{name}/manifests/{ref} for

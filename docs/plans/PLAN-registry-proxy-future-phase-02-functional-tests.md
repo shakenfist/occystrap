@@ -519,3 +519,27 @@ handling disabled. Every one is to loopback, and an inherited
 `http_proxy` would send it somewhere that cannot answer. The unit
 suite has its own helper for the same reason, which the first draft
 of the harness had not matched; found in review.
+
+**Review round 1.** The automated reviewer raised one `fix` item and
+it was a real one: `_proxy_downstream_response` iterated the
+response but never closed it, and the blob path hands it a
+*streaming* response, which holds a connection out of the
+per-thread httpx pool until closed. The `AttributeError` had made
+that leak unreachable, so the one-word fix uncovered it. The copy
+now closes in a `finally`, which is a no-op for the manifest
+path's already-read response, and three unit mutants (the close
+removed, the close moved out of the `finally`, `iter_bytes`
+reverted) each fail the test named for them. So the production
+change is no longer one word; it is one word and a `finally`.
+
+Two further departures from this plan came out of the same round.
+`_start_proxy` loses the `check_interval` parameter the step table
+specified: no test passes it, the stale re-fetch it exists for is
+scoped out of this phase, and untested argv construction is worth
+less than nothing. Re-add it with the test that uses it. And the
+harness now sets a loopback `no_proxy` for the proxy subprocess and
+for the in-process pulls, which build their httpx client from the
+environment -- the `urllib` opener above covered only the harness's
+own requests. With `http_proxy` set to a dead address all five
+tests pass; with the `no_proxy` removed from a copy of the tree, all
+five fail.

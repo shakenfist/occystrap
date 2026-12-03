@@ -21,9 +21,11 @@ import time
 import urllib.error
 import urllib.request
 import testtools
+from unittest import mock
 
 from click.testing import CliRunner
 
+from occystrap import constants
 from occystrap.main import cli
 
 
@@ -38,6 +40,13 @@ LOG = logging.getLogger()
 # list in tools/push-pull-through-tags.sh and the two must agree.
 PULL_THROUGH_TAGS = (
     'pt-serves', 'pt-populates', 'pt-filter', 'pt-blob', 'pt-cachehit')
+
+# The tests pull these rather than their own string literals, so that a test
+# can only use a tag this tuple names -- and therefore one the script pushes.
+# A literal in a test body would match the mirror check while naming a tag
+# that was never pushed; a name that is not here is a NameError.
+(TAG_SERVES, TAG_POPULATES, TAG_FILTER,
+ TAG_BLOB, TAG_CACHEHIT) = PULL_THROUGH_TAGS
 
 # The registries CI starts. The overrides exist so the suite can be run
 # against registries on other ports, on a machine where these are taken.
@@ -68,8 +77,24 @@ STOP_TIMEOUT = 60
 # the environment must not be consulted: it would send the request to a proxy
 # which cannot reach the test's own registries. The unit suite bypasses proxy
 # settings for the same reason.
+#
+# urllib takes an opener with proxy handling disabled. The other two HTTP
+# clients in play -- the proxy subprocess, and the in-process pulls, both of
+# which go through util.request_url() and therefore an httpx.Client built
+# without trust_env=False -- read the environment instead, so they are given
+# a no_proxy covering loopback. CI has no http_proxy set; a development
+# machine may, and the suite is documented as runnable there.
+NO_PROXY_HOSTS = '127.0.0.1,localhost'
+
 OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({}))
+
+
+def _no_proxy(env):
+    """Add a loopback no_proxy to a copy of an environment."""
+    env = dict(env)
+    env['NO_PROXY'] = env['no_proxy'] = NO_PROXY_HOSTS
+    return env
 
 
 class ProxyHarnessError(Exception):
@@ -108,8 +133,7 @@ def _kill_proxy(proxy):
     proxy.reader.join(timeout=10)
 
 
-def _start_proxy(downstream, upstream=None, filters=(),
-                 check_interval=None):
+def _start_proxy(downstream, upstream=None, filters=()):
     """Start a proxy on an ephemeral port and wait until it answers.
 
     Returns a Proxy carrying the port it bound, the process and the lines
@@ -129,14 +153,11 @@ def _start_proxy(downstream, upstream=None, filters=(),
         args += ['-u', upstream]
     for one_filter in filters:
         args += ['-f', one_filter]
-    if check_interval is not None:
-        args += ['--upstream-check-interval',
-                 str(check_interval)]
 
     # Console logging is print() based, and print() block buffers when its
     # destination is a pipe rather than a terminal. Without unbuffered output
     # the listening line sits in the buffer and the wait below never ends.
-    env = dict(os.environ)
+    env = _no_proxy(os.environ)
     env['PYTHONUNBUFFERED'] = '1'
 
     proc = subprocess.Popen(
@@ -237,6 +258,18 @@ class PullThroughTestCase(testtools.TestCase):
     """Test pull-through against a populated upstream
     and an empty downstream cache."""
 
+    def setUp(self):
+        super().setUp()
+        # The in-process pulls build their httpx client from the
+        # environment, so loopback is exempted from an http_proxy for the
+        # life of each test. _start_proxy does the same for the child.
+        patcher = mock.patch.dict(
+            os.environ,
+            {'NO_PROXY': NO_PROXY_HOSTS,
+             'no_proxy': NO_PROXY_HOSTS})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _pull(self, runner, proxy, tag, path):
         """Pull busybox at a tag through the proxy into a tarball."""
         result = runner.invoke(cli, [
@@ -261,7 +294,7 @@ class PullThroughTestCase(testtools.TestCase):
 
         with tempfile.TemporaryDirectory() as tempdir:
             path = os.path.join(tempdir, 'busybox.tar')
-            self._pull(runner, proxy, 'pt-serves', path)
+            self._pull(runner, proxy, TAG_SERVES, path)
 
             result = runner.invoke(cli, [
                 '--insecure',
@@ -299,7 +332,7 @@ class PullThroughTestCase(testtools.TestCase):
         runner = CliRunner()
 
         with tempfile.TemporaryDirectory() as tempdir:
-            self._pull(runner, proxy, 'pt-populates',
+            self._pull(runner, proxy, TAG_POPULATES,
                        os.path.join(tempdir, 'busybox.tar'))
 
         _stop_proxy(proxy)
@@ -309,7 +342,8 @@ class PullThroughTestCase(testtools.TestCase):
         result = runner.invoke(cli, [
             '--insecure',
             'info',
-            'registry://%s/library/busybox:pt-populates' % DOWNSTREAM,
+            'registry://%s/library/busybox:%s'
+            % (DOWNSTREAM, TAG_POPULATES),
         ])
         self.assertEqual(
             0, result.exit_code,
@@ -327,7 +361,7 @@ class PullThroughTestCase(testtools.TestCase):
 
         with tempfile.TemporaryDirectory() as tempdir:
             path = os.path.join(tempdir, 'busybox.tar')
-            self._pull(runner, proxy, 'pt-filter', path)
+            self._pull(runner, proxy, TAG_FILTER, path)
 
             result = runner.invoke(cli, [
                 '--insecure',
@@ -339,20 +373,35 @@ class PullThroughTestCase(testtools.TestCase):
                 'check of the filtered image failed: %s'
                 % result.output)
 
+        # The counters are not asserted here, but the graceful stop is: a
+        # proxy left to the SIGKILL cleanup could have wedged, or failed to
+        # print its summary, and the test would not have noticed.
+        _stop_proxy(proxy)
+
     def test_pull_through_blob_get(self):
         """A blob named by the proxy's manifest can be
         fetched from the proxy over plain HTTP."""
         proxy = _start_proxy(DOWNSTREAM, upstream=UPSTREAM)
         self.addCleanup(_kill_proxy, proxy)
 
+        # Both single-manifest media types are accepted, because which one
+        # the CI fixture is stored as is the Docker version's choice rather
+        # than this test's. Neither is a manifest list, so a response that
+        # is one fails the 'layers' assertion below with the type it sent.
         request = urllib.request.Request(
-            '%s/v2/library/busybox/manifests/pt-blob' % proxy.url,
-            headers={'Accept': 'application/vnd.docker.distribution'
-                               '.manifest.v2+json'})
+            '%s/v2/library/busybox/manifests/%s' % (proxy.url, TAG_BLOB),
+            headers={'Accept': ','.join([
+                constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
+                constants.MEDIA_TYPE_OCI_MANIFEST])})
         with OPENER.open(request, timeout=60) as resp:
             self.assertEqual(200, resp.status)
+            content_type = resp.headers.get('Content-Type')
             manifest = json.loads(resp.read())
 
+        self.assertIn(
+            'layers', manifest,
+            'proxy answered %s with no layers, which a manifest list would'
+            ' also do: %s' % (content_type, manifest))
         digest = manifest['layers'][0]['digest']
         with OPENER.open(
                 '%s/v2/library/busybox/blobs/%s' % (proxy.url, digest),
@@ -364,6 +413,11 @@ class PullThroughTestCase(testtools.TestCase):
             'blob %s came back empty. proxy said:\n%s'
             % (digest, proxy.output()))
 
+        # As above: this is the only test which exercises the streaming
+        # blob copy, so a proxy which could not shut down afterwards is
+        # worth failing on rather than killing quietly.
+        _stop_proxy(proxy)
+
     def test_cache_hit_on_second_pull(self):
         """A second pull of the same tag is served
         from the downstream cache."""
@@ -372,9 +426,9 @@ class PullThroughTestCase(testtools.TestCase):
         runner = CliRunner()
 
         with tempfile.TemporaryDirectory() as tempdir:
-            self._pull(runner, proxy, 'pt-cachehit',
+            self._pull(runner, proxy, TAG_CACHEHIT,
                        os.path.join(tempdir, 'first.tar'))
-            self._pull(runner, proxy, 'pt-cachehit',
+            self._pull(runner, proxy, TAG_CACHEHIT,
                        os.path.join(tempdir, 'second.tar'))
 
         stats = _stop_proxy(proxy)

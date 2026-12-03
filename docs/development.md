@@ -110,14 +110,19 @@ therefore adds a tag to the script, rather than reusing an existing one.
 The suite can be run on any machine with Docker, not just in CI:
 
 ```
-docker run -d -p 5000:5000 --name registry registry:2
-docker run -d -p 5001:5000 --name registry-downstream registry:2
-docker pull busybox:latest
-docker tag busybox:latest localhost:5000/library/busybox:latest
+docker run -d -p 5000:5000 --name registry mirror.gcr.io/registry:2
+docker run -d -p 5001:5000 --name registry-downstream mirror.gcr.io/registry:2
+docker pull mirror.gcr.io/library/busybox:latest
+docker tag mirror.gcr.io/library/busybox:latest \
+    localhost:5000/library/busybox:latest
 docker push localhost:5000/library/busybox:latest
 tools/push-pull-through-tags.sh localhost:5000
 cd deploy && stestr run test_pull_through
 ```
+
+The images come from `mirror.gcr.io` rather than Docker Hub because that
+is what CI uses, which avoids both Hub's rate limits and the proxy
+problems the workflow records.
 
 The script takes the upstream registry as its first argument, defaulting
 to `localhost:5000`. The downstream registry must start empty for the
@@ -127,6 +132,17 @@ container resets it. If port 5000 or 5001 is already taken, set
 two registry locations, for example
 `OCCYSTRAP_CI_UPSTREAM=localhost:5100 OCCYSTRAP_CI_DOWNSTREAM=localhost:5101`,
 and pass the matching upstream to the script.
+
+CI runs the whole functional suite under `sudo`, because some of its
+tests need root. The pull-through tests do not, so the commands above
+run as an ordinary user. If you copy CI's invocation anyway, pass the
+environment through with `sudo -E`: `sudo` strips
+`OCCYSTRAP_CI_UPSTREAM` and `OCCYSTRAP_CI_DOWNSTREAM` otherwise, and the
+suite silently falls back to ports 5000 and 5001 -- exactly the case the
+overrides exist for. The same applies to `no_proxy`: the pull-through
+tests set a loopback `no_proxy` for themselves and for the proxy they
+start, but an `http_proxy` which `sudo` keeps while dropping `no_proxy`
+would send the rest of the suite's registry traffic off the machine.
 
 Both CI lanes -- `Sanity checks` and `Functional tests` -- run on
 ephemeral VM runners. A pull request that touches only `docs/**` or
