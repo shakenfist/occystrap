@@ -96,9 +96,37 @@ inherits that scope. To lint the whole tree:
 flake8 --max-line-length=120 occystrap/
 ```
 
-Functional tests are in `deploy/occystrap_ci/tests/` and are run in CI,
-against a local registry at `localhost:5000` that the workflow populates
-with test images.
+Functional tests are in `deploy/occystrap_ci/tests/` and are run in CI.
+They need Docker and two local registries. The upstream registry at
+`localhost:5000` is populated with test images by the workflow. The
+downstream registry at `localhost:5001` starts empty, and is the
+downstream the pull-through tests point the proxy at.
+`tools/push-pull-through-tags.sh` pushes one busybox tag per pull-through
+test to the upstream registry. Each such test needs its own tag, because
+the suite runs concurrently and two tests sharing a downstream `repo:tag`
+would see each other's cache state. Someone adding a pull-through test
+therefore adds a tag to the script, rather than reusing an existing one.
+
+The suite can be run on any machine with Docker, not just in CI:
+
+```
+docker run -d -p 5000:5000 --name registry registry:2
+docker run -d -p 5001:5000 --name registry-downstream registry:2
+docker pull busybox:latest
+docker tag busybox:latest localhost:5000/library/busybox:latest
+docker push localhost:5000/library/busybox:latest
+tools/push-pull-through-tags.sh localhost:5000
+cd deploy && stestr run test_pull_through
+```
+
+The script takes the upstream registry as its first argument, defaulting
+to `localhost:5000`. The downstream registry must start empty for the
+cache assertions to be exercised from a clean state; recreating its
+container resets it. If port 5000 or 5001 is already taken, set
+`OCCYSTRAP_CI_UPSTREAM` and `OCCYSTRAP_CI_DOWNSTREAM` to override the
+two registry locations, for example
+`OCCYSTRAP_CI_UPSTREAM=localhost:5100 OCCYSTRAP_CI_DOWNSTREAM=localhost:5101`,
+and pass the matching upstream to the script.
 
 Both CI lanes -- `Sanity checks` and `Functional tests` -- run on
 ephemeral VM runners. A pull request that touches only `docs/**` or

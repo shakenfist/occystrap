@@ -131,7 +131,8 @@ under `[project.dependencies]` and `[project.optional-dependencies.test]`.
 ## Testing
 
 - **Unit tests**: Located in `occystrap/tests/`. Run with `tox -epy3`.
-- **Functional tests**: Located in `deploy/occystrap_ci/tests/`. Run in CI.
+- **Functional tests**: Located in `deploy/occystrap_ci/tests/`. Run in CI, or
+  locally with two registries (see `docs/development.md`).
 
 The merge queue is disabled pending occystrap#169: changes merge to
 `develop` directly once "Can enqueue" and "Can enqueue: unit" pass, and a
