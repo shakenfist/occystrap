@@ -280,7 +280,7 @@ length, so new tests go in new modules.
 
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
-| 1. Upstream freshness and layer cache tests | PLAN-registry-proxy-future-phase-01-freshness.md | In progress | |
+| 1. Upstream freshness and layer cache tests | [PLAN-registry-proxy-future-phase-01-freshness.md](PLAN-registry-proxy-future-phase-01-freshness.md) | Complete | b91b43e (#216) |
 | 2. Pull-through functional tests | - | Not started | |
 | 3. Push audit | - | Not started | |
 
