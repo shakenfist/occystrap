@@ -1,0 +1,285 @@
+"""Functional tests for the registry proxy's pull-through cache.
+
+These tests require two local Docker registries: a populated upstream at
+localhost:5000 holding library/busybox under each of the per-test tags
+listed below, and an empty downstream cache at localhost:5001. The CI
+workflow sets both up, and tools/push-pull-through-tags.sh pushes the tags.
+"""
+
+import logging
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import testtools
+
+from click.testing import CliRunner
+
+from occystrap.main import cli
+
+
+logging.basicConfig(
+    level=logging.INFO, format='%(message)s')
+LOG = logging.getLogger()
+
+
+# One tag per test. The tests run concurrently against one shared downstream
+# registry, so two tests using the same repo:tag would see each other's cached
+# copies and their cache assertions would be racy. This tuple mirrors the tag
+# list in tools/push-pull-through-tags.sh and the two must agree.
+PULL_THROUGH_TAGS = (
+    'pt-serves', 'pt-populates', 'pt-filter', 'pt-blob', 'pt-cachehit')
+
+# The registries CI starts. The overrides exist so the suite can be run
+# against registries on other ports, on a machine where these are taken.
+UPSTREAM = os.environ.get('OCCYSTRAP_CI_UPSTREAM', 'localhost:5000')
+DOWNSTREAM = os.environ.get('OCCYSTRAP_CI_DOWNSTREAM', 'localhost:5001')
+
+# The proxy reports neither the port it bound nor its cache counters through
+# any machine readable interface, so the harness reads both out of its log
+# output. The formatter prefixes a timestamp, the level and an ANSI reset, so
+# these are searched for rather than anchored.
+LISTENING_RE = re.compile(
+    r'Proxy registry listening on (\S+):(\d+)')
+SUMMARY_RE = re.compile(
+    r'Proxy stopped\. Pushed (\d+) images \((\d+) failed\)\.'
+    r' Pulled (\d+) images \((\d+) cache hits, (\d+) misses,'
+    r' (\d+) stale re-fetches\)\.')
+
+# Seconds to wait for the listening line, for the server to answer, and for
+# the process to exit after SIGTERM. The last is generous because the
+# graceful shutdown path waits for in-flight images before printing the
+# summary the counters come from, so a kill means something is wrong rather
+# than merely slow.
+STARTUP_TIMEOUT = 30
+READY_TIMEOUT = 30
+STOP_TIMEOUT = 60
+
+# Every request here is to a loopback address, so an http_proxy inherited from
+# the environment must not be consulted: it would send the request to a proxy
+# which cannot reach the test's own registries. The unit suite bypasses proxy
+# settings for the same reason.
+OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}))
+
+
+class ProxyHarnessError(Exception):
+    """The proxy subprocess did not do what the harness required of it."""
+
+
+class Proxy(object):
+    """A running occystrap proxy subprocess."""
+
+    def __init__(self, proc, lines, reader):
+        self.proc = proc
+        self.lines = lines
+        self.reader = reader
+        self.port = None
+
+    @property
+    def url(self):
+        return 'http://127.0.0.1:%d' % self.port
+
+    def output(self):
+        """The proxy's output so far, for failure messages."""
+        return '\n'.join(self.lines)
+
+
+def _kill_proxy(proxy):
+    """Discard a proxy, ignoring whatever it had to say.
+
+    Safe to call on a proxy which has already exited, so tests register it as
+    a cleanup and then stop the proxy properly in the test body.
+    """
+    proxy.proc.kill()
+    try:
+        proxy.proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        LOG.warning('Proxy survived SIGKILL')
+    proxy.reader.join(timeout=10)
+
+
+def _start_proxy(downstream, upstream=None, filters=(),
+                 check_interval=None):
+    """Start a proxy on an ephemeral port and wait until it answers.
+
+    Returns a Proxy carrying the port it bound, the process and the lines
+    captured from its output.
+    """
+    # The proxy runs under this interpreter rather than through the occystrap
+    # console script, so that it runs in exactly the environment the test
+    # does with no dependence on PATH -- which sudo resets, and CI runs the
+    # suite under sudo. occystrap.main has no module entry point, so this
+    # calls the group directly instead of using -m.
+    args = [sys.executable, '-c',
+            'from occystrap.main import cli; cli()',
+            '--insecure', 'proxy',
+            '--listen', '127.0.0.1:0',
+            '-d', downstream]
+    if upstream:
+        args += ['-u', upstream]
+    for one_filter in filters:
+        args += ['-f', one_filter]
+    if check_interval is not None:
+        args += ['--upstream-check-interval',
+                 str(check_interval)]
+
+    # Console logging is print() based, and print() block buffers when its
+    # destination is a pipe rather than a terminal. Without unbuffered output
+    # the listening line sits in the buffer and the wait below never ends.
+    env = dict(os.environ)
+    env['PYTHONUNBUFFERED'] = '1'
+
+    proc = subprocess.Popen(
+        args, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, env=env)
+
+    # The reader runs in a thread because the pipe has to be drained for the
+    # life of the proxy. A proxy whose output filled the pipe would block in
+    # print() mid-request.
+    lines = []
+
+    def _read():
+        for line in proc.stdout:
+            lines.append(line.rstrip('\n'))
+
+    reader = threading.Thread(target=_read)
+    reader.daemon = True
+    reader.start()
+
+    proxy = Proxy(proc, lines, reader)
+
+    deadline = time.time() + STARTUP_TIMEOUT
+    while proxy.port is None and time.time() < deadline:
+        for line in list(lines):
+            match = LISTENING_RE.search(line)
+            if match:
+                proxy.port = int(match.group(2))
+                break
+        if proxy.port is None:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+
+    if proxy.port is None:
+        _kill_proxy(proxy)
+        raise ProxyHarnessError(
+            'Proxy did not report a listen port within'
+            ' %d seconds. Output:\n%s'
+            % (STARTUP_TIMEOUT, proxy.output()))
+
+    # The listening line is logged before the server starts serving, so it
+    # says the port is known, not that requests are answered. GET /v2/ says
+    # the latter.
+    deadline = time.time() + READY_TIMEOUT
+    while time.time() < deadline:
+        try:
+            with OPENER.open(
+                    '%s/v2/' % proxy.url, timeout=5) as resp:
+                if resp.status == 200:
+                    return proxy
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(0.1)
+
+    _kill_proxy(proxy)
+    raise ProxyHarnessError(
+        'Proxy did not answer GET /v2/ within %d seconds.'
+        ' Output:\n%s' % (READY_TIMEOUT, proxy.output()))
+
+
+def _stop_proxy(proxy):
+    """Stop a proxy and return the counters from its shutdown summary.
+
+    The summary is the proxy's only account of its own cache, so a missing
+    one raises rather than returning absent counters as zeroes -- a harness
+    which quietly lost the numbers would turn every cache assertion into a
+    test that asserts nothing.
+    """
+    proxy.proc.send_signal(signal.SIGTERM)
+    try:
+        proxy.proc.wait(timeout=STOP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _kill_proxy(proxy)
+        raise ProxyHarnessError(
+            'Proxy did not exit within %d seconds of'
+            ' SIGTERM and was killed. Output:\n%s'
+            % (STOP_TIMEOUT, proxy.output()))
+    proxy.reader.join(timeout=10)
+
+    for line in proxy.lines:
+        match = SUMMARY_RE.search(line)
+        if match:
+            return {
+                'pushed': int(match.group(1)),
+                'push_failed': int(match.group(2)),
+                'pulled': int(match.group(3)),
+                'hits': int(match.group(4)),
+                'misses': int(match.group(5)),
+                'stale': int(match.group(6)),
+            }
+
+    raise ProxyHarnessError(
+        'Proxy printed no shutdown summary. Output:\n%s'
+        % proxy.output())
+
+
+class PullThroughTestCase(testtools.TestCase):
+    """Test pull-through against a populated upstream
+    and an empty downstream cache."""
+
+    def test_pull_through_serves_image(self):
+        """An image pulled through the proxy arrives
+        intact and is counted as a fetch."""
+        proxy = _start_proxy(DOWNSTREAM, upstream=UPSTREAM)
+        self.addCleanup(_kill_proxy, proxy)
+        runner = CliRunner()
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            path = os.path.join(tempdir, 'busybox.tar')
+            result = runner.invoke(cli, [
+                '--insecure',
+                'process',
+                'registry://127.0.0.1:%d/library/busybox'
+                ':pt-serves' % proxy.port,
+                'tar://%s' % path,
+            ])
+            self.assertEqual(
+                0, result.exit_code,
+                'pull through the proxy failed: %s\n'
+                'proxy said:\n%s'
+                % (result.output, proxy.output()))
+
+            result = runner.invoke(cli, [
+                '--insecure',
+                'check',
+                'tar://%s' % path,
+            ])
+            self.assertEqual(
+                0, result.exit_code,
+                'check of the pulled image failed: %s'
+                % result.output)
+
+        stats = _stop_proxy(proxy)
+
+        # One image was fetched from upstream and nothing was served from
+        # cache. The fetch is counted as a miss whether the downstream was
+        # empty or already held the tag: a fresh proxy has no freshness
+        # record for a cached tag, which means stale, and a stale re-fetch
+        # counts as a miss as well. So stale is left unasserted here, and
+        # the cache hit path is tested separately.
+        self.assertEqual(
+            1, stats['pulled'],
+            'expected one image pulled: %s' % stats)
+        self.assertEqual(
+            0, stats['hits'],
+            'expected no cache hits: %s' % stats)
+        self.assertEqual(
+            1, stats['misses'],
+            'expected one upstream fetch: %s' % stats)
