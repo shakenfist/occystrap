@@ -27,12 +27,12 @@ In:
   the dimensions as evidence (step 3a).
 * Independent re-verification of every finding in the management
   session, then triage with the operator.
-* Fixes for the findings taken, in this phase's pull request.
-* Narrowing issue #220, which the survey found half-stale (decision 9).
+* Filing the findings taken as issues, and narrowing issue #220, which
+  the survey found half-stale (decision 9).
 * The record in the master plan's new "Push audit" section: the scope,
   the exact re-runnable diff command, a verdict for each of the thirteen
   blocks, and a disposition for every finding.
-* Closing the plan out. This is the last row, so it closes itself
+* Closing the plan out, if and only if the audit finds nothing to fix
   (decision 8).
 
 Out:
@@ -56,6 +56,13 @@ Out:
 * **Adding mypy, and raising `requires-python`.** The runbook expects
   mypy to be clean and this repository has none. Both are stated, not
   satisfied (decision 5).
+* **Fixing anything.** Findings land as their own pull request after
+  this one merges, per `PLAN-TEMPLATE.md`'s `plan-phase-landing` block
+  (decision 7). This pull request is the audit and its record, and
+  changes no code.
+* **Moving anything out of `occystrap/proxy.py`.** Decided at the back
+  brief: the audit records the size finding and files an issue, and
+  moves nothing (decision 4).
 * **Writing a runbook.** Unlike the fleet's other push-audit phases,
   occystrap has `PUSH-AUDIT.md`, so the shared block's "no runbook"
   escape does not apply and the audit follows the runbook it has.
@@ -304,33 +311,31 @@ And two it asks for that this repository cannot satisfy:
    spends its effort on the code.
 
 4. **`proxy.py` at 1520 lines is the audit's one pre-identified
-   finding, and this plan does not pre-judge its fix.** The facts are
-   settled: the file crossed the 1500-line threshold in phase 2's
-   review round and `tools/source-size-baseline:13` was hand-raised to
+   finding. It is recorded and filed as an issue, and nothing is
+   moved.** The facts are settled: the file crossed the 1500-line
+   threshold in phase 2's review round and
+   `tools/source-size-baseline:13` was hand-raised to
    `1520 occystrap/proxy.py`, with the reason given in PR #219's body,
    which is what source-file-size (68-70) requires. So the *process*
-   was followed and the audit should not re-litigate phase 2.
+   was followed and the audit does not re-litigate phase 2.
 
-   The open question is different: whether 1520 is where the file
-   should stay. If dimension B says no, the fix taken in this pull
-   request is limited to **moving a cohesive block out of `proxy.py`
-   with no behaviour change** -- the freshness call sites into
-   `proxy_freshness.py`, say, or the path handling into
-   `proxy_paths.py`, both of which already exist as destinations.
-   Anything larger becomes an issue and is declined in writing.
+   **Revised at the back brief, 2026-12-04.** This decision originally
+   scoped a fix into this pull request: moving one cohesive block out
+   of `proxy.py` with no behaviour change, the freshness call sites or
+   the path handling, with the operator choosing the block at the 3c
+   gate. The operator chose to record the finding, file an issue and
+   move nothing, which decision 7's correction makes the only coherent
+   answer anyway -- this pull request changes no code at all.
 
-   This is the decision most likely to be argued with, and the
-   argument against it is good: splitting a 1500-line request handler
-   is the kind of work that deserves a plan, and a 61-line
-   deterioration is not an emergency. The answer is that the
-   alternative is worse in a specific way. The ratchet pins the file at
-   exactly 1520, so the next person to add a line to `proxy.py` must
-   either raise the baseline again or do the split under time pressure
-   in someone else's review round -- which is how it got to 1520. An
-   audit that records "the file is too big" and moves nothing has
-   handed that bill to a stranger. Moving one cohesive block costs
-   little, is reviewable, and buys back the headroom. The operator
-   decides which block, or none, at the 3c gate.
+   The reasoning that argued for the move still stands as the issue's
+   justification, and dimension B should write it into the finding so
+   the issue carries it: the ratchet pins the file at exactly 1520, so
+   the next person to add a line must either raise the baseline again
+   or do the split under time pressure inside someone else's review
+   round, which is how it reached 1520. An issue is where that bill
+   gets owned rather than handed to a stranger silently. Splitting a
+   1500-line request handler deserves its own plan, and the issue is
+   how it gets one.
 
 5. **mypy and the `>=3.7` floor are stated, not satisfied.** The
    runbook expects mypy clean on new code and there is no mypy in this
@@ -350,27 +355,50 @@ And two it asks for that this repository cannot satisfy:
    the files it read is re-run, not recorded -- an audit that read
    nothing and found nothing is indistinguishable from a clean one.
 
-7. **Fixes land in this phase's pull request, with two exceptions.** A
-   finding whose fix is a behaviour change large enough to deserve its
-   own review becomes an issue; so does any `proxy.py` restructure
-   larger than decision 4 permits. Unlike the fleet's other audit
-   phases, a fix that needs the functional suite to confirm *is*
-   takeable here: this host runs it with two `docker run` commands and
-   `tools/push-pull-through-tags.sh`, as `docs/development.md:102-143`
-   describes, so "cannot verify its own fix" is not an excuse this
-   phase gets.
+7. **No fix lands in this phase's pull request. Findings land as
+   their own pull request after this one merges.** This is
+   `PLAN-TEMPLATE.md`'s `plan-phase-landing` block: that follow-up
+   pull request is the carrier which records *this* phase's merge
+   commit and marks the plan `Complete`, which an audit cannot do for
+   itself.
 
-8. **This phase closes itself out and records no `Merged` cell.** It is
-   the last row, so no next phase will carry its close-out. Per
-   `plan-phase-landing`, where the audit finds nothing to fix there is
-   no carrier pull request and none is opened for the sake of one cell:
-   this phase sets its own `Status` and the plan's `index.md` row to
-   `Complete` in its own pull request, and leaves `Merged` empty. It is
-   the only row permitted to. Where findings are fixed here, the same
-   applies -- the fixes are in this pull request. Where a finding is
-   declined, it is written into the master plan as declined, with the
-   issue number and the reason, because the plan is not complete until
-   every finding is resolved or declined in writing.
+   **Corrected at the back brief, 2026-12-04.** This decision
+   originally read "Fixes land in this phase's pull request, with two
+   exceptions", copied from a precedent audit plan in another
+   repository that deviates from the shared block. It was wrong, and
+   wrong in a way that would have cost the plan its own record: an
+   audit carrying its own fixes cannot cite the merge commit of the
+   pull request that carried them, which is the entire reason the
+   `Merged` column exists.
+
+   Two consequences for the steps. There is no fix step, so the step
+   table is four rows rather than five. And a finding whose fix needs
+   the functional suite against two real registries is no longer this
+   phase's problem to verify -- the follow-up pull request verifies
+   it, and this host can, with two `docker run` commands and
+   `tools/push-pull-through-tags.sh` as `docs/development.md:102-143`
+   describes.
+
+8. **Whether this phase closes the plan out depends on what the audit
+   finds, and the step 3d brief carries both branches.** It is the
+   last row, so no next phase will carry its close-out. Per
+   `plan-phase-landing`:
+
+   * **Audit finds nothing to fix.** There is no carrier pull request
+     and none is opened for the sake of one cell. This phase sets its
+     own `Status` and the plan's `index.md` row to `Complete` in this
+     pull request, and leaves `Merged` empty. It is the only row in
+     any plan permitted to omit one.
+   * **Audit finds something.** This phase sets its own row to
+     `Complete` -- the audit *is* done -- but the plan's `index.md`
+     row stays `In progress`, because the plan is not complete until
+     every finding is resolved or declined in writing. The follow-up
+     pull request records this phase's merge commit, resolves or
+     declines each finding, and marks the plan `Complete`.
+
+   Either way, every finding is written into the master plan's record
+   with its disposition, and a declined finding says why and names its
+   issue, where the next reader will find it.
 
 9. **Issue #220 is narrowed before the audit cites it.** It currently
    describes two defects, and `6dc4146` fixed the first one before #219
@@ -385,12 +413,11 @@ And two it asks for that this repository cannot satisfy:
 |------|--------|-------|-----------|---------------------|
 | 3a | low | haiku | none | The mechanical half. See brief 3a. No commit. |
 | 3b | high | opus (x5, parallel) | none, read-only | One sub-agent per dimension, A to E. See brief 3b. No commit. |
-| 3c | high | management session | n/a | Re-verify, dedupe, grade, triage with the operator. **The gate.** Narrow #220 per decision 9. No commit. |
-| 3d | high; sonnet for a documentation-only group | opus | none | Fix the findings taken, one commit per coherent group. See brief 3d. |
-| 3e | low | sonnet | none | Record the audit and close the plan. See brief 3e. Commit: "Record the registry proxy push audit." |
+| 3c | high | management session | n/a | Re-verify, dedupe, grade, triage with the operator. **The gate.** File the findings as issues and narrow #220 per decision 9. No commit. |
+| 3d | low | sonnet | none | Record the audit. See brief 3d. Commit: "Record the registry proxy push audit." |
 
-Run `pre-commit run --all-files` from the worktree root after 3d and
-again after 3e.
+Four rows, not five: decision 7's correction removes the fix step. Run
+`pre-commit run --all-files` from the worktree root after 3d.
 
 ### Brief 3a: the mechanical half
 
@@ -453,30 +480,7 @@ it. Each brief must say:
   is a plausible result and must be distinguishable from a lazy one --
   which is what the file list is for.
 
-### Brief 3d: the fixes
-
-One sub-agent per coherent group of findings taken at the 3c gate, run
-sequentially -- they share the worktree and most will run `tox` or
-`pre-commit`, which cannot overlap in one tree. Each gets its findings
-with their `file:line` and the agreed fix, and one commit subject.
-
-Two constraints every brief in this step must carry:
-
-* **`occystrap/proxy.py` is baselined at exactly 1520 lines**
-  (`tools/source-size-baseline:13`), so adding a single line to it
-  fails `source-size-ratchet` unless the entry is raised by hand.
-  Shrinking it is free. If the fix is decision 4's move, the baseline
-  entry comes *down* with it, or out entirely if the file lands under
-  1500.
-* **`occystrap/tests/test_proxy.py` is pinned at 2087** for the same
-  reason, so a new test goes in a new module or an existing new one --
-  never in `test_proxy.py`.
-
-`occystrap/main.py` is at 1485 lines, fifteen under the threshold;
-anything that grows it needs checking against the ratchet before
-commit.
-
-### Brief 3e: the record
+### Brief 3d: the record
 
 Add a `## Push audit` section to
 `PLAN-registry-proxy-future.md`, before `## Verification`, carrying:
@@ -494,20 +498,26 @@ Add a `## Push audit` section to
   result, and a run of them is the evidence the shared block wants for
   making the phase conditional.
 
-Then set the phase 3 row's `Status` to `Complete`, leave its `Merged`
-cell empty (decision 8), set `docs/plans/index.md`'s row for the plan to
-`Complete`, and change the master plan's opening `Status:` line to
-match.
+Then set the phase 3 row's `Status` to `Complete` and leave its
+`Merged` cell empty -- the only row permitted to omit one. Whether the
+plan itself reaches `Complete` depends on the audit, and decision 8
+carries both branches: `Complete` in `docs/plans/index.md` and in the
+master plan's opening `Status:` line if the audit found nothing to fix,
+or `In progress` with the follow-up pull request named as the carrier
+if it did.
+
+This step changes no file outside `docs/plans/`. If it wants to, that
+is a finding for the record, not an edit.
 
 ## Risks and mitigations
 
 | Risk | Mitigation |
 |---|---|
-| The `proxy.py` size finding turns into a refactor and swallows the phase. | Decision 4 caps the fix at one cohesive move with no behaviour change; the operator approves the block, or none, at the 3c gate before any editing starts. |
+| The `proxy.py` size finding turns into a refactor and swallows the phase. | Settled at the back brief: it is recorded and filed as an issue, and nothing moves. This pull request changes no code, so the risk is closed rather than mitigated. |
 | A clean audit is indistinguishable from an audit that read nothing. The survey already found the diff clean, so this is the likeliest failure here. | Every dimension names the files it read with line counts (decision 6, brief 3b). The management session rejects and re-runs a dimension that cannot show its reading. |
 | Five sub-agents report the same finding, or report what this plan already says. | Briefs state what the survey established and that it is not a finding; 3c dedupes across dimensions before anything is recorded. |
-| A fix breaks the pull-through path, which unit tests mocked for eight months without noticing. | Any fix touching `_proxy_downstream_response` or the manifest handlers runs the functional suite against two real registries before commit (decision 7, `docs/development.md:102-143`). This is the one repository where that excuse has already failed once. |
-| A fix adds a line to `proxy.py` or `test_proxy.py` and fails the ratchet at commit time, after the work is done. | Named in brief 3d with both baseline numbers, and `pre-commit run --all-files` runs after 3d, not only at the end. |
+| A fix breaks the pull-through path, which unit tests mocked for eight months without noticing. | Not this phase's risk: no fix lands here (decision 7). Carried forward to the follow-up pull request, which must run the functional suite against two real registries for any change to `_proxy_downstream_response` or the manifest handlers. This is the one repository where that excuse has already failed once. |
+| The audit record quotes private data, a host name or a token out of the diff or a log. | The record holds verdicts, paths, commands and counts only. The private-data probe set runs over the text this phase adds before it is committed. |
 | The audit cites #220 as its coverage of a bug that is half-fixed. | Decision 9: #220 is narrowed at 3c, before the record is written. |
 
 ## Definition of done
@@ -523,8 +533,10 @@ Falsifiable items:
       13. A block that does not apply has a sentence saying why, not a
       silent pass.
 * [ ] Every finding recorded names a `file:line` that exists at
-      `dc4aa1c`, and every one has a disposition: a commit sha in this
-      pull request, or an issue number with a declining reason.
+      `dc4aa1c`, and every one has a disposition: an issue number, or
+      a sentence declining it with a reason. No finding is marked
+      fixed, because this pull request changes no code (decision 7).
+* [ ] `git diff develop --stat` lists files under `docs/plans/` only.
 * [ ] Five dimension reports exist and each names the files it read.
       No dimension recorded a finding without one.
 * [ ] `flake8 --max-line-length=120 occystrap/` was run literally -- not
@@ -536,18 +548,21 @@ Falsifiable items:
 * [ ] `occystrap/proxy_paths.py` and
       `occystrap/tests/test_proxy_paths.py` appear in the master plan's
       Files Modified table.
-* [ ] `wc -l occystrap/proxy.py` agrees with its
-      `tools/source-size-baseline` entry, whichever way the audit
-      decided. If a block was moved out, the entry came down or out; if
-      not, the record says why 1520 stands.
+* [ ] `occystrap/proxy.py` is still 1520 lines and its
+      `tools/source-size-baseline` entry still reads
+      `1520 occystrap/proxy.py`: nothing was moved (decision 4). An
+      issue exists for the split, and the record names it.
 * [ ] Issue #220 no longer presents the 404-after-a-started-200 defect
       as open, and names `6dc4146` as what fixed it.
 * [ ] `git diff develop -- README.md docs/` adds no new ASCII diagram
       (diagram-discipline, `PUSH-AUDIT.md:253-281`).
 * [ ] The master plan's phase 3 row reads `Complete` with an empty
-      `Merged` cell, the only row permitted to omit one; its opening
-      `Status:` line and `docs/plans/index.md`'s row for the plan both
-      read `Complete`.
+      `Merged` cell, the only row permitted to omit one. The plan's own
+      status in `docs/plans/index.md` and in the master plan's opening
+      `Status:` line matches decision 8's branch for what the audit
+      found, and the two agree with each other.
+* [ ] The private-data probe set was run over the text this phase adds
+      and found nothing.
 * [ ] No fact about the audit's scope is stated differently in the
       master plan and in this file.
 
@@ -580,12 +595,44 @@ grep -oE '[a-zA-Z0-9_/.-]+\.(py|md|sh|yml):[0-9]+' /tmp/audit-section.txt \
 Before executing any step of this plan, back brief the operator on the
 understanding of the plan and how the intended work aligns with it.
 
-**Gate before step 3d.** Step 3c is the triage gate and 3d is where
-editing starts. The specific thing to agree before any file is touched
-is decision 4: whether a `proxy.py` restructure is in scope at all, and
-if so exactly which block moves and where. That is cheap to propose and
-expensive to redo -- a move of the wrong block has to be reverted and
-re-reviewed -- and it is the one decision in this plan I expect
-pushback on. Bring the dimension B report, the current line count, and
-the two candidate blocks, and get a yes, a different block, or a no
-before writing anything.
+**Gate at step 3c.** 3c is the triage gate, and after decision 7's
+correction it is the only one: nothing is edited in this phase, so
+there is no restructure to agree. What 3c still needs from the operator
+is which findings become issues and which are declined in writing, and
+the wording of the issue decision 4 calls for. Bring the dimension B
+report and the current line counts to that conversation.
+
+**Answered 2026-12-04**, before step 3a ran. See *Execution notes*.
+
+## Execution notes
+
+**Back brief, 2026-12-04 (AEDT).** Four questions were put to the
+operator before any step ran, and all four were answered. Three of them
+changed this plan, and the changes were made at their source in the
+commit that recorded them rather than left as notes:
+
+1. **Findings do not land in this phase's pull request.** Decision 7 as
+   first written said they did, copied from a precedent audit plan in
+   another repository that deviates from `PLAN-TEMPLATE.md`'s
+   `plan-phase-landing` block. The operator chose the convention. The
+   step table lost its fix step and is four rows; decision 8 gained the
+   two branches for whether the plan reaches `Complete` here; and the
+   definition of done now requires that `git diff develop --stat` lists
+   nothing outside `docs/plans/`.
+2. **Nothing moves out of `occystrap/proxy.py`.** Decision 4 originally
+   scoped one cohesive move into this pull request. The operator chose
+   to record the finding and file an issue. Decision 4 keeps the
+   reasoning, as the issue's justification rather than a fix's.
+3. **Issue #220 is edited, not just commented on.** Decision 9 stands
+   as written: its body is rewritten to the `Content-Length` half,
+   naming `6dc4146` as what fixed the other.
+4. **This session may push the branch and open the pull request** once
+   the record is committed and the definition of done has been run.
+
+One rule from the `implement-phase` skill is worth repeating here
+because it bears on what the dimensions may report: **a problem that
+predates this plan's two landings is filed as an issue, not recorded as
+a finding.** The `>=3.7` floor in `pyproject.toml:17` and the
+`_make_cli_runner` duplication between `test_check.py:21` and
+`test_quay.py:481` are both older than phase 1 and fall under that
+rule.
