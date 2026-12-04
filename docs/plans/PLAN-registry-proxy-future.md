@@ -128,10 +128,14 @@ had drifted from the real signatures in `occystrap/proxy.py`.
 
 Two constraints it did not anticipate:
 
-* `occystrap/proxy.py` is 1400 lines against the 1500-line
-  `source-size-ratchet` threshold, and carries 9 of the 10
-  `LOG.info` calls `tools/check-log-levels.sh` permits. The
-  freshness logic does not fit there.
+* `occystrap/proxy.py` was 1400 lines against the 1500-line
+  `source-size-ratchet` threshold when this was written, and
+  carried 9 of the 10 `LOG.info` calls
+  `tools/check-log-levels.sh` permits. The freshness logic does
+  not fit there, which is why `occystrap/proxy_freshness.py`
+  exists. The file is now 1520 lines, over the threshold, with a
+  hand-raised baseline entry: phase 2's review round took it
+  across, and phase 3 audits that.
 * The upstream HEAD must send the same four manifest media types
   `Image.get_manifest()` sends
   (`occystrap/inputs/registry.py:191-199`). A narrower `Accept`
@@ -161,7 +165,15 @@ added to it, as this section previously assumed.
 
 ### 2. Layer Cache Unit Tests
 
-#### Test class: `TestLayerCacheProxy` (in `test_proxy.py`)
+#### Layer cache test classes, in `test_proxy_layer_cache.py`
+
+**Corrected 2026-12-04.** This heading read "Test class:
+`TestLayerCacheProxy` (in `test_proxy.py`)", which contradicted
+the paragraph eighteen lines above it: `tools/source-size-baseline`
+pins `test_proxy.py` at its exact length, so these tests could not
+go there and did not. The test names below are the plan's original
+specification and do not map one to one onto what landed; read
+`occystrap/tests/test_proxy_layer_cache.py` for what exists.
 
 - **test_layer_cache_passed_to_pipeline**: Push an image
   through the proxy. Mock `PipelineBuilder.build_output` to
@@ -282,10 +294,12 @@ issue asking whether it is still live.
 |------|---------|
 | `occystrap/inputs/registry.py` | Retain and expose the upstream manifest digest |
 | `occystrap/proxy_freshness.py` | New: the freshness checker and its state |
+| `occystrap/proxy_paths.py` | New: V2 path parsing, so a rejected path is answered rather than renamed. Added in phase 1's review round as `f6e7a76` and missing from this table until 2026-12-04 |
 | `occystrap/proxy.py` | Call sites in both manifest handlers, state, stats |
 | `occystrap/main.py` | `--upstream-check-interval` option |
 | `occystrap/tests/test_registry_input_digest.py` | New: digest capture tests |
 | `occystrap/tests/test_proxy_freshness.py` | New: freshness tests |
+| `occystrap/tests/test_proxy_paths.py` | New: V2 path parsing tests. Added with `occystrap/proxy_paths.py` and likewise missing from this table until 2026-12-04 |
 | `occystrap/tests/test_proxy_layer_cache.py` | New: layer cache wiring tests |
 | `occystrap/tests/test_proxy_streaming.py` | New: that downstream responses are copied with the httpx API |
 | `deploy/occystrap_ci/tests/test_pull_through.py` | New: functional pull-through tests |
@@ -309,7 +323,7 @@ length, so new tests go in new modules.
 |-------|------|--------|--------|
 | 1. Upstream freshness and layer cache tests | [PLAN-registry-proxy-future-phase-01-freshness.md](PLAN-registry-proxy-future-phase-01-freshness.md) | Complete | b91b43e (#216) |
 | 2. Pull-through functional tests | [PLAN-registry-proxy-future-phase-02-functional-tests.md](PLAN-registry-proxy-future-phase-02-functional-tests.md) | Complete | dc4aa1c (#219) |
-| 3. Push audit | - | Not started | |
+| 3. Push audit | [PLAN-registry-proxy-future-phase-03-push-audit.md](PLAN-registry-proxy-future-phase-03-push-audit.md) | In progress | |
 
 Phase 1 covers the cache invalidation work of *Planned Work* item 1
 together with the unit tests of item 2, which share the test
