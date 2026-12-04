@@ -9,7 +9,7 @@ accumulated work of phases 1 and 2, and closes the plan out.
 
 **High.** Not because the audit is intricate to describe, but because
 scoping it is the whole job: the range has to be right, the runbook's
-thirteen blocks have to be split across sub-agents without leaving a
+sixteen blocks have to be split across sub-agents without leaving a
 gap between them, and the one finding the survey has already half-found
 -- `occystrap/proxy.py` crossing the 1500-line threshold -- has a fix
 that could swallow the phase. The master plan sets no review effort for
@@ -20,7 +20,7 @@ this phase.
 In:
 
 * A read of the accumulated diff of phases 1 and 2 against `develop`,
-  across five dimensions (decision 2), covering all thirteen blocks of
+  across five dimensions (decision 2), covering all sixteen blocks of
   `PUSH-AUDIT.md`. The whole plan's work is audited, not phase 2 alone.
 * The mechanical half of the runbook -- the greps, `flake8`,
   `pre-commit`, `pip install -e .` and `tox` -- run once and handed to
@@ -30,7 +30,7 @@ In:
 * Filing the findings taken as issues, and narrowing issue #220, which
   the survey found half-stale (decision 9).
 * The record in the master plan's new "Push audit" section: the scope,
-  the exact re-runnable diff command, a verdict for each of the thirteen
+  the exact re-runnable diff command, a verdict for each of the sixteen
   blocks, and a disposition for every finding.
 * Closing the plan out, if and only if the audit finds nothing to fix
   (decision 8).
@@ -172,8 +172,13 @@ hand-added to `tools/source-size-baseline:13`. Decision 4.
 
 ### What the runbook asks
 
-`PUSH-AUDIT.md` is 348 lines: six `##` sections and nine embedded
-shared blocks, thirteen audit blocks in all. It defines no output
+`PUSH-AUDIT.md` is 348 lines: six `##` sections and ten embedded
+shared blocks, sixteen audit blocks in all. **Corrected during
+execution, 2026-12-04:** the survey counted nine shared blocks and so
+reported thirteen in all, and this plan repeated the figure.
+`grep -c 'shared-block: '` is 10 and `grep -c '^## '` is 6. The verdict
+table below always had sixteen rows, so only the prose and the count in
+the definition of done were wrong. It defines no output
 format and no findings-recording convention -- those come from
 `PLAN-TEMPLATE.md:65-135` -- so this plan supplies the format.
 
@@ -245,7 +250,7 @@ And two it asks for that this repository cannot satisfy:
      useful.
 
 2. **Five dimensions, one read-only sub-agent each, run in parallel
-   after one mechanical step.** The thirteen blocks are grouped so that
+   after one mechanical step.** The sixteen blocks are grouped so that
    each dimension has a single question and no block falls between two.
 
    * **A. Code quality, reuse and conventions.** Code quality (4-14),
@@ -487,7 +492,7 @@ Add a `## Push audit` section to
 
 * the scope and the two diff commands from decision 1, verbatim and
   re-runnable;
-* a verdict for each of the thirteen blocks in the *What the runbook
+* a verdict for each of the sixteen blocks in the *What the runbook
   asks* table -- a finding, a clean pass, or a sentence saying why the
   block does not apply;
 * every finding, graded, with its disposition: fixed in this pull
@@ -528,10 +533,9 @@ Falsifiable items:
       are `git diff b91b43e^1 b91b43e` and `git diff dc4aa1c^1 dc4aa1c`,
       and re-running both produces the file lists in *The range* above
       (18 and 13 files).
-* [ ] That section carries thirteen verdicts, one per block in the *What
-      the runbook asks* table. `grep -c` on the verdict marker returns
-      13. A block that does not apply has a sentence saying why, not a
-      silent pass.
+* [ ] That section carries sixteen verdicts, one per block in the *What
+      the runbook asks* table. A block that does not apply has a
+      sentence saying why, not a silent pass.
 * [ ] Every finding recorded names a `file:line` that exists at
       `dc4aa1c`, and every one has a disposition: an issue number, or
       a sentence declining it with a reason. No finding is marked
@@ -570,7 +574,7 @@ The first four are the load-bearing ones. The specific failure this
 phase is exposed to is a record that reads as a clean audit over work
 nobody read -- which is a likelier outcome here than anywhere, because
 the survey has already reported that a grep over the diff finds
-nothing. The thirteen verdicts and the per-dimension file lists are
+nothing. The sixteen verdicts and the per-dimension file lists are
 what make that failure visible.
 
 This check is worth running over the finished record rather than
@@ -628,6 +632,47 @@ commit that recorded them rather than left as notes:
    naming `6dc4146` as what fixed the other.
 4. **This session may push the branch and open the pull request** once
    the record is committed and the definition of done has been run.
+
+**Executed 2026-12-04 (AEDT).** Step 3a ran as one haiku sub-agent at
+low effort; steps 3b's five dimensions ran as opus sub-agents at high
+effort, launched together, read-only, with no worktree. Step 3c and the
+record were done in the management session.
+
+Three departures from the step table, all deliberate:
+
+1. **The record was written by the management session, not by a sonnet
+   sub-agent as row 3d specifies.** The `implement-phase` skill's
+   push-audit section says the management session writes the record,
+   because the record is the audit's judgement rather than a
+   transcription. The skill wins over the row.
+2. **Every dimension's load-bearing claims were re-verified here before
+   being recorded**, as decision 6 requires, and two did not survive
+   unchanged. Dimension D's own worst finding claimed an operator "reads
+   the opposite of the behaviour" about upstream outages; that overstated
+   it, because `docs/command-reference.md:234-237` does document the
+   post-restart re-fetch, so it was recorded as the narrower defect it
+   is. Dimension B's prerequisite -- a duplicated `served_manifests`
+   responder -- was checked against `b91b43e^1` and predates phase 1, so
+   it is an issue and not a finding; on the report alone it would have
+   been mis-filed.
+3. **The audit's headline finding was reproduced in the management
+   session rather than taken on report.** Dimension C claimed
+   `UpstreamManifestProbe` could be wholly dead with the suite green. A
+   mutant was built in a copy of the tree under `timeout`, never in the
+   checkout, and run against a control: both reported 446 passed, 0
+   failed, so the mutant survives. That is finding 1 and #222.
+
+The block count in *What the runbook asks* was wrong and is corrected
+above: sixteen, not thirteen.
+
+A note on the skill's requirement to run "the private-data probe set"
+over the text this phase adds. No tool, skill or supporting file of that
+name exists on this host, so the intent was made concrete as eight greps
+over the phase's added lines -- key material, vendor tokens, assigned
+secrets, private hostnames, non-loopback IPv4, email addresses, user home
+paths and scratchpad paths. All eight are clean. Fleet-wide this probably
+wants to be a script in shakenfist/development rather than reinvented per
+session.
 
 One rule from the `implement-phase` skill is worth repeating here
 because it bears on what the dimensions may report: **a problem that
