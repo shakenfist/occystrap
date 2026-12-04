@@ -247,7 +247,7 @@ def _downstream_resp(digest):
         'Docker-Content-Digest': digest,
         'Content-Length': '2',
     }
-    resp.iter_content.return_value = [b'{}']
+    resp.iter_bytes.return_value = [b'{}']
     return resp
 
 
