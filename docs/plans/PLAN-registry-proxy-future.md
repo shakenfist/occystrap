@@ -7,7 +7,9 @@ registered. The pull-through proxy and `--layer-cache` have since
 shipped, the `mix_stderr` known issue has been handled in the
 tests, and HEAD-based cache invalidation and the layer cache unit
 tests landed in phase 1 on 2026-12-02. The pull-through functional
-tests are phase 2 and are the only work item still open. This
+tests landed in phase 2 on 2026-12-04, which also fixed the
+truncated-body bug they found. Every work item of this plan has now
+shipped, and the open phase is the push audit over both landings. This
 document predates `PLAN-TEMPLATE.md`, so it does not carry the
 Prompt, Situation and Mission sections a new plan would; it has
 since acquired the Execution table those conventions require.
@@ -306,7 +308,7 @@ length, so new tests go in new modules.
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
 | 1. Upstream freshness and layer cache tests | [PLAN-registry-proxy-future-phase-01-freshness.md](PLAN-registry-proxy-future-phase-01-freshness.md) | Complete | b91b43e (#216) |
-| 2. Pull-through functional tests | [PLAN-registry-proxy-future-phase-02-functional-tests.md](PLAN-registry-proxy-future-phase-02-functional-tests.md) | In progress | |
+| 2. Pull-through functional tests | [PLAN-registry-proxy-future-phase-02-functional-tests.md](PLAN-registry-proxy-future-phase-02-functional-tests.md) | Complete | dc4aa1c (#219) |
 | 3. Push audit | - | Not started | |
 
 Phase 1 covers the cache invalidation work of *Planned Work* item 1
