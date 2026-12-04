@@ -131,7 +131,8 @@ class TestBuildOutputLayerCache(LayerCacheTestBase):
             self.cache, ['normalize-timestamps']))
         handler.state.upstream_uri = 'upstream.example.com'
         with mock.patch(
-                'occystrap.proxy.input_registry.Image'):
+                'occystrap.proxy.input_registry.Image',
+                autospec=True):
             ProxyRegistryHandler._pull_and_process(
                 handler, 'test/img', 'latest')
 
