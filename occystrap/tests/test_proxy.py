@@ -1355,6 +1355,10 @@ class TestPullThrough(unittest.TestCase):
 
         # First call is cache check (GET), succeeds
         mock_img.request_url.return_value = mock_resp
+        # And upstream still reports the digest recorded when the
+        # tag was cached, which is what makes this a fresh hit.
+        mock_img.head_manifest_digest.return_value = (
+            manifest_digest)
         self.state.freshness.record('myimage', 'latest', manifest_digest)
 
         r = self.sess.get(
@@ -1525,6 +1529,7 @@ class TestPullThrough(unittest.TestCase):
                 'sha256:abc123',
              'Content-Length': '500'})
         mock_img.request_url.return_value = mock_resp
+        mock_img.head_manifest_digest.return_value = 'sha256:abc123'
         self.state.freshness.record('myimage', 'latest', 'sha256:abc123')
 
         r = self.sess.head(

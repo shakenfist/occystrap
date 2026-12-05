@@ -365,12 +365,17 @@ manifest may be served lives in `occystrap/proxy_freshness.py`:
   digest observed when the cache was filled and when upstream was last
   consulted, and does the comparison. The upstream request reaches it
   as an injected callable, so it is testable without a network.
-- `UpstreamManifestProbe` is that callable: a HEAD request to upstream
-  for the tag, returning its `Docker-Content-Digest`. It offers the same
-  four manifest media types as the proxy's own fetch, because a
-  narrower `Accept` makes a registry answer a multi-arch tag with a
-  platform manifest instead of the index, and that digest would never
-  match the recorded one.
+- `UpstreamManifestProbe` is that callable, and the request itself is
+  `Image.head_manifest_digest()` in `occystrap/inputs/registry.py`: a
+  HEAD for the tag, returning its `Docker-Content-Digest`. It offers
+  `constants.MANIFEST_ACCEPT_TYPES`, which is also what the proxy's own
+  fetch of a tag offers, because a narrower `Accept` makes a registry
+  answer a multi-arch tag with a platform manifest instead of the
+  index, and that digest would never match the recorded one. The list
+  is one constant rather than a copy per call site for that reason: two
+  copies which drifted apart would report every multi-architecture tag
+  stale on every request for ever, with nothing raised and only
+  `pull_cache_stale` climbing.
 - `FreshCacheReadMixin` is the read path the manifest GET and HEAD
   handlers share: probe downstream, check freshness, and on a stale
   copy take the per-tag lock and fetch again.

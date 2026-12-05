@@ -261,15 +261,6 @@ def _manifest_body(digest):
     return ('{"schemaVersion": 2, "content": "%s"}' % digest).encode()
 
 
-def _head_resp(digest):
-    """Build a fake upstream HEAD response."""
-    resp = mock.create_autospec(httpx.Response, instance=True)
-    resp.headers = (
-        {} if digest is None
-        else {'Docker-Content-Digest': digest})
-    return resp
-
-
 def _downstream_resp(digest, body=None):
     """Build a fake downstream manifest response.
 
@@ -729,27 +720,20 @@ class TestProxyFreshness(
         'occystrap.proxy_freshness.input_registry.Image',
         autospec=True)
     def test_multi_arch_index_digest_is_fresh(self, mock_image_cls):
-        """Upstream is asked for every manifest type, so a
-        multi-architecture tag answers with its index digest,
-        which is what was recorded."""
+        """A multi-architecture tag whose index digest has not
+        changed is a hit, and the digest compared is the index
+        digest recorded when the tag was cached.
+
+        That the probe asks upstream in a way which answers with
+        the index digest rather than a platform manifest's is the
+        Image's business, and
+        test_registry_input_digest.py's
+        TestManifestAcceptHeader is where it is pinned.
+        """
         index_digest = 'sha256:' + 'c' * 64
         upstream = mock_image_cls.return_value
+        upstream.head_manifest_digest.return_value = index_digest
 
-        def head(method, url, headers=None, stream=False):
-            accept = (headers or {}).get('Accept', '')
-            resp = mock.create_autospec(
-                httpx.Response, instance=True)
-            # A registry offered a narrower set answers with
-            # a platform manifest instead of the index
-            if constants.MEDIA_TYPE_OCI_INDEX in accept and (
-                    constants.MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2
-                    in accept):
-                resp.headers = {'Docker-Content-Digest': index_digest}
-            else:
-                resp.headers = {'Docker-Content-Digest': NEW}
-            return resp
-
-        upstream.request_url.side_effect = head
         self.state.upstream_probe = UpstreamManifestProbe(
             'upstream.example.com')
         self.held['digest'] = OLD
@@ -760,17 +744,8 @@ class TestProxyFreshness(
         self.assertEqual([], self.fetches)
         self.assertEqual(1, self.state.pull_cache_hits)
         self.assertEqual(0, self.state.pull_cache_stale)
-
-        self.assertEqual(1, upstream.request_url.call_count)
-        args, kwargs = upstream.request_url.call_args
-        self.assertEqual('HEAD', args[0])
-        accept = kwargs['headers']['Accept'].split(',')
-        for media_type in (
-                constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
-                constants.MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2,
-                constants.MEDIA_TYPE_OCI_MANIFEST,
-                constants.MEDIA_TYPE_OCI_INDEX):
-            self.assertIn(media_type, accept)
+        upstream.head_manifest_digest.assert_called_once_with(
+            'latest')
 
     def test_unverifiable_tag_is_refetched_end_to_end(self):
         """A registry which sends no Docker-Content-Digest.
@@ -1028,7 +1003,7 @@ class TestUpstreamManifestProbe(unittest.TestCase):
 
     def _make_image(self, *args, **kwargs):
         img = mock.create_autospec(_IMAGE_SPEC, instance=True)
-        img.request_url.return_value = _head_resp(OLD)
+        img.head_manifest_digest.return_value = OLD
         self.built.append((args, kwargs, img))
         return img
 
@@ -1093,12 +1068,28 @@ class TestUpstreamManifestProbe(unittest.TestCase):
         _, kwargs, _ = self.built[0]
         self.assertEqual(0, kwargs['retries'])
 
-    def test_missing_digest_header_is_none(self):
+    def test_no_digest_from_upstream_is_none(self):
+        """An unverifiable answer is passed up as None.
+
+        The Image reports None when the registry sends no
+        Docker-Content-Digest header -- see
+        test_registry_input_digest.py -- and the probe must not turn
+        that into a digest of its own.
+        """
         probe = UpstreamManifestProbe('upstream.example.com')
         probe('one', 'latest')
         _, _, img = self.built[0]
-        img.request_url.return_value = _head_resp(None)
+        img.head_manifest_digest.return_value = None
         self.assertIsNone(probe('one', 'latest'))
+
+    def test_the_tag_asked_about_is_the_tag_passed(self):
+        """One Image serves every tag in its repository, so the
+        tag has to reach the request rather than the construction:
+        the Image is built with 'latest' whatever is asked for."""
+        probe = UpstreamManifestProbe('upstream.example.com')
+        probe('one', 'v2.3')
+        _, _, img = self.built[0]
+        img.head_manifest_digest.assert_called_once_with('v2.3')
 
 
 class TestProxyStateProbe(unittest.TestCase):

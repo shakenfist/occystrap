@@ -337,33 +337,21 @@ class UpstreamManifestProbe:
         """Return upstream's current digest for a tag, or None
         if upstream reports none.
 
-        The Accept header offers the same four manifest media
-        types the proxy's own fetch of a tag offers, and a
-        narrower set is not interchangeable with it. Asked for
-        fewer types, a registry holding a multi-architecture tag
-        answers with a platform manifest rather than with the
-        index, and that manifest's digest is not the index digest
-        recorded when the tag was cached -- so every such tag
-        would be reported stale on every request for ever,
-        although nothing upstream had changed.
+        The request is the Image's own
+        head_manifest_digest(), so the URL, the Accept header and
+        the digest header are built in one place rather than
+        here. The Accept header matters: it must offer what the
+        proxy's own fetch of a tag offers, or the two digests are
+        not comparable and every multi-architecture tag is
+        reported stale for ever while nothing raises. That is why
+        the list is constants.MANIFEST_ACCEPT_TYPES and not a
+        copy maintained beside this request.
 
         Request failures are left to propagate, because the
         caller is what decides what a check it could not complete
         means.
         """
-        url = '%s://%s/v2/%s/manifests/%s' % (
-            'https' if self._secure else 'http',
-            self._registry, repo, tag)
-        resp = self._image(repo).request_url(
-            'HEAD', url,
-            headers={
-                'Accept': ','.join([
-                    constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
-                    constants.MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2,
-                    constants.MEDIA_TYPE_OCI_MANIFEST,
-                    constants.MEDIA_TYPE_OCI_INDEX])
-            })
-        return resp.headers.get('Docker-Content-Digest')
+        return self._image(repo).head_manifest_digest(tag)
 
 
 class FreshCacheReadMixin:

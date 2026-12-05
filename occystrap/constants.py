@@ -57,6 +57,31 @@ MEDIA_TYPE_DOCKER_LAYER_ZSTD = \
 MEDIA_TYPE_OCI_MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
 MEDIA_TYPE_OCI_INDEX = 'application/vnd.oci.image.index.v1+json'
 
+# Every manifest media type a request for a tag must offer, as one
+# Accept header value.
+#
+# A narrower offer is not interchangeable with this one. Asked for
+# fewer types, a registry holding a multi-architecture tag answers
+# with a platform manifest rather than with the index, and so with a
+# different digest -- so two requests for the same tag are comparable
+# only while they make the same offer. The proxy's freshness check
+# compares exactly that: the digest a HEAD reports now against the
+# digest recorded when the tag was fetched. One constant rather than a
+# list per call site is what stops the two drifting apart, which would
+# report every multi-architecture tag stale on every request for ever
+# while nothing raised.
+#
+# Requests which fetch a manifest already resolved to one platform,
+# by digest, deliberately offer only the two single-manifest types and
+# do not use this.
+MANIFEST_ACCEPT_TYPES = (
+    MEDIA_TYPE_DOCKER_MANIFEST_V2,
+    MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2,
+    MEDIA_TYPE_OCI_MANIFEST,
+    MEDIA_TYPE_OCI_INDEX,
+)
+MANIFEST_ACCEPT_HEADER = ','.join(MANIFEST_ACCEPT_TYPES)
+
 # OCI layer media types
 MEDIA_TYPE_OCI_LAYER_GZIP = 'application/vnd.oci.image.layer.v1.tar+gzip'
 MEDIA_TYPE_OCI_LAYER_ZSTD = 'application/vnd.oci.image.layer.v1.tar+zstd'
