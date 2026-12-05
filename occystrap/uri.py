@@ -171,6 +171,25 @@ def parse_filter(filter_string):
     return FilterSpec(name=name.strip(), options=options)
 
 
+def parse_registry_host(uri_spec):
+    """Return the registry host from a registry:// URI.
+
+    For a caller which already holds the repository and the reference
+    as separate, validated values and must not have them re-derived
+    from a URI. parse_registry_uri() below splits the path on its last
+    colon, which is right for a command line's `image:tag` and wrong
+    for a reference that is a digest: `foo` plus `sha256:<hex>`
+    composed into one URI parses back as repository `foo:sha256`.
+
+    Returns:
+        The registry host, including any port.
+    """
+    if uri_spec.scheme != 'registry':
+        raise URIParseError('Expected registry:// URI, got %s' % uri_spec.scheme)
+
+    return uri_spec.host
+
+
 def parse_registry_uri(uri_spec):
     """Parse registry URI into (registry, image, tag) tuple.
 
@@ -178,13 +197,16 @@ def parse_registry_uri(uri_spec):
         registry://docker.io/library/busybox:latest
         registry://ghcr.io/owner/repo:v1.0
 
+    The path is split on its last colon, so this is for a URI whose
+    path really is `image:tag` -- which is what a command line gives.
+    A caller holding a repository and a reference separately wants
+    parse_registry_host() and should pass the two on rather than
+    composing a URI for this to take apart again.
+
     Returns:
         Tuple of (registry_host, image_path, tag)
     """
-    if uri_spec.scheme != 'registry':
-        raise URIParseError('Expected registry:// URI, got %s' % uri_spec.scheme)
-
-    host = uri_spec.host
+    host = parse_registry_host(uri_spec)
     path = uri_spec.path.lstrip('/')
 
     # Split off tag

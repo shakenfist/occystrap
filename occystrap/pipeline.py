@@ -198,7 +198,13 @@ class PipelineBuilder:
                 temp_dir=temp_dir)
 
         elif uri_spec.scheme == 'registry':
-            host, dest_image, dest_tag = uri.parse_registry_uri(uri_spec)
+            # The repository and tag are the arguments, not the URI's
+            # path: a caller may hold them already validated, and a
+            # reference which is a digest cannot survive being
+            # composed into a URI and split out of it again. run()
+            # below resolves a command line's registry:// path into
+            # these arguments.
+            host = uri.parse_registry_host(uri_spec)
             username = uri_spec.options.get(
                 'username', self._get_ctx('USERNAME'))
             password = uri_spec.options.get(
@@ -212,7 +218,7 @@ class PipelineBuilder:
             rate_limit = self._get_ctx('RATE_LIMIT')
 
             return output_registry.RegistryWriter(
-                host, dest_image, dest_tag,
+                host, image, tag,
                 secure=(not insecure),
                 username=username,
                 password=password,
@@ -387,9 +393,18 @@ class PipelineBuilder:
             source_spec, layer_cache=layer_cache,
             filters_hash=filters_hash)
 
-        # Build output
+        # Build output. A registry destination names the
+        # repository and tag to write in its own URI, so they are
+        # resolved from it here; every other scheme writes under the
+        # input's name.
+        dest_image = input_source.image
+        dest_tag = input_source.tag
+        if dest_spec.scheme == 'registry':
+            _, dest_image, dest_tag = uri.parse_registry_uri(
+                dest_spec)
+
         output = self.build_output(
-            dest_spec, input_source.image, input_source.tag,
+            dest_spec, dest_image, dest_tag,
             layer_cache=layer_cache,
             filters_hash=filters_hash)
 

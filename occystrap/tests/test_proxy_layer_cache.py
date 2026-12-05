@@ -142,6 +142,54 @@ class TestBuildOutputLayerCache(LayerCacheTestBase):
         handler._run_pipeline.assert_called_once()
 
 
+class TestDownstreamDestination(LayerCacheTestBase):
+    """Where the output pipeline is told to write.
+
+    The repository the proxy validated is the repository it must
+    write to. It used to compose the repository and the reference
+    into a destination URI, which uri.py then split on its last
+    colon: a reference which is a digest came back as part of the
+    repository name, so the downstream write, the downstream URLs
+    and the auth scope all named a repository
+    _parse_v2_path() had never seen (GitHub issue #223).
+    """
+
+    def _destination(self, repo_name, tag):
+        state = _ProxyState(
+            downstream_uri='downstream.example.com')
+        _FakeHandler(state)._build_output_pipeline(
+            repo_name, tag)
+        args = self.build_output.call_args.args
+        dest_spec, image, reference = args
+        return dest_spec, image, reference
+
+    def test_a_tag_reaches_the_output_unchanged(self):
+        dest_spec, image, reference = self._destination(
+            'kolla/nova-api', '2024.1')
+        self.assertEqual('kolla/nova-api', image)
+        self.assertEqual('2024.1', reference)
+        self.assertEqual(
+            'downstream.example.com', dest_spec.host)
+
+    def test_a_digest_reference_is_not_folded_into_the_name(self):
+        """A pull by digest is what containerd and Kubernetes do
+        routinely, so this is an ordinary request shape."""
+        digest = 'sha256:' + 'a' * 64
+        dest_spec, image, reference = self._destination(
+            'foo', digest)
+        self.assertEqual('foo', image)
+        self.assertEqual(digest, reference)
+        self.assertEqual(
+            'downstream.example.com', dest_spec.host)
+
+    def test_the_destination_uri_carries_the_host_alone(self):
+        """Nothing a client supplied is in the URI, so nothing can
+        be re-derived from it by a parser with other rules."""
+        dest_spec, _, _ = self._destination(
+            'foo', 'sha256:' + 'a' * 64)
+        self.assertEqual('', dest_spec.path.strip('/'))
+
+
 class TestPushSharesLayerCache(LayerCacheTestBase):
     """Pushed images share one layer cache instance."""
 

@@ -41,6 +41,14 @@ REFERENCE_RE = re.compile(
 # characters. REPO_NAME_RE bounds each component's shape but not
 # their total length, so that is checked separately.
 MAX_REPO_NAME_LEN = 255
+# The tag branch of REFERENCE_RE is capped at 128 characters, but the
+# digest branch bounds neither half, so a reference is length checked
+# here too. 256 covers sha512. Unbounded, a `sha256:` followed by
+# tens of thousands of characters was accepted -- limited only by
+# http.server's request line -- and became a permanent key in
+# _ProxyState.pull_locks, which is never pruned, as well as a
+# downstream URL component and part of an auth scope.
+MAX_REFERENCE_LEN = 256
 
 
 class V2PathMixin:
@@ -88,6 +96,7 @@ class V2PathMixin:
 
         repo_name, reference = parts
         if len(repo_name) > MAX_REPO_NAME_LEN or \
+                len(reference) > MAX_REFERENCE_LEN or \
                 not REPO_NAME_RE.match(repo_name) or \
                 not REFERENCE_RE.match(reference):
             LOG.warning(

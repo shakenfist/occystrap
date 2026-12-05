@@ -852,9 +852,18 @@ class ProxyRegistryHandler(
         Returns the outermost output wrapper. Reused
         by both push-path and pull-path.
         """
+        # The destination URI carries the host only. Composing
+        # the repository and the reference into it made uri.py
+        # split them out again on the last colon, which is wrong
+        # for a reference that is a digest: repository `foo` with
+        # the reference `sha256:<hex>` came back as repository
+        # `foo:sha256` and tag `<hex>`, so the write, the
+        # downstream URLs and the auth scope all named a
+        # repository _parse_v2_path() had never validated. They
+        # are passed to build_output() as the arguments it takes
+        # instead.
         downstream = self.state.downstream_uri
-        dest_uri = 'registry://%s/%s:%s' % (
-            downstream, repo_name, tag)
+        dest_uri = 'registry://%s' % downstream
 
         builder = PipelineBuilder(self.state.ctx)
         dest_spec = uri_module.parse_uri(dest_uri)

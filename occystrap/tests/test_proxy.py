@@ -549,16 +549,20 @@ class TestProxyManifest(unittest.TestCase):
             data=manifest_bytes)
         self.assertEqual(r.status_code, 201)
 
-        # Verify the downstream URI was built
-        # correctly
+        # The repository and the reference reach the output as
+        # the arguments build_output() takes. They are not
+        # composed into the destination URI, which carries the
+        # downstream host alone: uri.py splits a path on its last
+        # colon, so a reference which is a digest would come back
+        # as part of the repository name.
         call_args = \
             mock_builder.build_output.call_args
-        dest_spec = call_args[0][0]
-        # The dest spec should reference
-        # kolla/nova-api
-        self.assertIn(
-            'kolla/nova-api',
-            str(dest_spec))
+        dest_spec, image, tag = call_args[0]
+        self.assertEqual('kolla/nova-api', image)
+        self.assertEqual('2024.1', tag)
+        self.assertEqual('localhost:9999', dest_spec.host)
+        self.assertNotIn(
+            'kolla/nova-api', str(dest_spec))
 
 
 class TestProxyPostPushVerification(unittest.TestCase):

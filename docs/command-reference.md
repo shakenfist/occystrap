@@ -188,7 +188,8 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
   `REGISTRY/kolla/nova-api:latest`), but they must first satisfy the
   registry V2 API's grammar: lowercase components joined by `.`, `_`,
   `__` or runs of `-`, a whole name of at most 255 characters, and a
-  reference which is a tag of at most 128 characters or a digest. A
+  reference which is a tag of at most 128 characters or a digest, the
+  whole reference being bounded at 256 characters. A
   path which does not is rejected with a 400 on the push path and a
   404 on the pull path, before anything is sent to the downstream or
   upstream registry

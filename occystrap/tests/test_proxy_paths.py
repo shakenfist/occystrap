@@ -141,6 +141,32 @@ class TestManifestPaths(unittest.TestCase):
             self.handler._parse_manifest_path(
                 '/v2/%s/manifests/latest' % (long_name + '/ab')))
 
+    def test_a_reference_is_bounded_at_256(self):
+        """The tag branch of the pattern caps a tag at 128
+        characters, but the digest branch bounds neither half, so
+        the length is checked separately. 256 covers sha512.
+
+        Unbounded, a 'sha256:' followed by tens of thousands of
+        characters was accepted -- limited only by http.server's
+        request line -- and became a permanent key in
+        _ProxyState.pull_locks, which is never pruned, as well as a
+        downstream URL component and part of an auth scope.
+        """
+        longest = 'sha256:' + 'a' * (256 - len('sha256:'))
+        self.assertEqual(256, len(longest))
+        self.assertEqual(
+            ('myimage', longest),
+            self.handler._parse_manifest_path(
+                '/v2/myimage/manifests/%s' % longest))
+        self.assertEqual(
+            (None, None),
+            self.handler._parse_manifest_path(
+                '/v2/myimage/manifests/%sa' % longest))
+        self.assertEqual(
+            (None, None),
+            self.handler._parse_blob_path(
+                '/v2/myimage/blobs/sha256:%s' % ('a' * 65000)))
+
     def test_both_shapes_of_rejection_are_logged(self):
         """The handlers answer a rejection with a bare status, so
         the log line is the only thing which says why."""
