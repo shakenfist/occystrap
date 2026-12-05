@@ -21,6 +21,7 @@
 # Docker Registry HTTP API V2:
 # https://distribution.github.io/distribution/spec/api/
 
+import contextlib
 import hashlib
 import http.server
 import io
@@ -65,6 +66,14 @@ class _ProxyState:
     All mutations to uploads, blobs,
     active_processing, pull_locks, downstream_images,
     and statistics must be protected by the lock.
+
+    The downstream registry is held as two values,
+    downstream_host and downstream_prefix, because
+    --downstream may carry a repository prefix which
+    is part of a repository name rather than part of
+    a host. Use downstream_repository() to name a
+    repository downstream; nothing should rejoin the
+    two by hand.
     """
 
     def __init__(self, temp_dir=None,
@@ -78,7 +87,12 @@ class _ProxyState:
                  upstream_password=None,
                  upstream_check_interval=0):
         self.temp_dir = temp_dir
-        self.downstream_uri = downstream_uri
+        # Split once, and the raw value not kept: there is no
+        # un-split attribute left for a call site to use where a
+        # host belongs, which pushed `ghcr.io/myorg` plus
+        # `kolla/nova-api` to `ghcr.io/kolla/nova-api`.
+        self.downstream_host, self.downstream_prefix = (
+            uri_module.split_registry_spec(downstream_uri))
         self.filter_strs = filter_strs or []
         self.layer_cache = layer_cache
         self.ctx = ctx
@@ -206,6 +220,55 @@ class _ProxyState:
     def upstream_probe(self, probe):
         with self._upstream_probe_lock:
             self._upstream_probe = probe
+
+    def downstream_repository(self, repo_name):
+        """The name a client's repo_name has downstream:
+        --downstream's prefix, then the client's own name.
+
+        Every downstream read, write and auth scope goes through
+        here, so a prefixed --downstream reaches all of them or
+        none.
+        """
+        if not self.downstream_prefix:
+            return repo_name
+        return '%s/%s' % (self.downstream_prefix, repo_name)
+
+    @contextlib.contextmanager
+    def processing(self):
+        """Account for one image being processed, and hold a
+        concurrency slot for it.
+
+        The count is taken before the wait for a slot, so a thread
+        queued behind --concurrency is already in flight as far as
+        shutdown is concerned. run_proxy() drains on this count:
+        a thread which took its slot after the count had reached
+        zero would be killed mid-push by daemon_threads, losing
+        its layer cache records and leaving its statistics out of
+        the shutdown summary -- which is the only place the proxy
+        reports them.
+
+        The push path and the pull path both call this, so the
+        order is written once rather than being got right at each
+        call site. It was not: the pull path acquired first and
+        counted afterwards, which is GitHub issue #225.
+
+        The count starts when the handler calls this, not when the
+        request was accepted, so a request already dispatched but
+        not yet here is invisible to a drain. Closing that window
+        means counting at accept time, which would also count the
+        requests this proxy answers without processing anything.
+        """
+        with self.lock:
+            self.active_processing += 1
+        try:
+            self.processing_semaphore.acquire()
+            try:
+                yield
+            finally:
+                self.processing_semaphore.release()
+        finally:
+            with self.lock:
+                self.active_processing -= 1
 
 
 class _ProxyInput(ImageInput):
@@ -756,17 +819,17 @@ class ProxyRegistryHandler(
                 for k, v in self.state.blobs.items()
                 if k in referenced_blobs
             }
-            self.state.active_processing += 1
 
-        # Acquire semaphore (blocks if too many
-        # images are processing concurrently)
-        self.state.processing_semaphore.acquire()
-
+        # Blobs are intentionally retained for the session (see
+        # _ProxyState.blobs) so concurrent pushes sharing a layer
+        # can still find it; they are unlinked when the proxy shuts
+        # down, so the snapshot stays valid without refcounting.
         success = False
         try:
-            self._process_image(
-                repo_name, tag, data,
-                blobs_snapshot)
+            with self.state.processing():
+                self._process_image(
+                    repo_name, tag, data,
+                    blobs_snapshot)
             success = True
 
         except Exception as e:
@@ -776,16 +839,6 @@ class ProxyRegistryHandler(
             LOG.error(
                 'Failed to process %s:%s: %s',
                 repo_name, tag, e)
-
-        finally:
-            self.state.processing_semaphore.release()
-
-            # Blobs are intentionally retained for the session (see
-            # _ProxyState.blobs) so concurrent pushes sharing a
-            # layer can still find it; they are unlinked when the
-            # proxy shuts down.
-            with self.state.lock:
-                self.state.active_processing -= 1
 
         # Send HTTP response after cleanup so state
         # is consistent when the client receives it.
@@ -830,9 +883,19 @@ class ProxyRegistryHandler(
         Returns the outermost output wrapper. Reused
         by both push-path and pull-path.
         """
-        downstream = self.state.downstream_uri
-        dest_uri = 'registry://%s/%s:%s' % (
-            downstream, repo_name, tag)
+        # The destination URI carries the host only. Composing
+        # the repository and the reference into it made uri.py
+        # split them out again on the last colon, which is wrong
+        # for a reference that is a digest: repository `foo` with
+        # the reference `sha256:<hex>` came back as repository
+        # `foo:sha256` and tag `<hex>`, so the write, the
+        # downstream URLs and the auth scope all named a
+        # repository _parse_v2_path() had never validated. They
+        # are passed to build_output() as the arguments it takes
+        # instead -- and the repository is the downstream one, so
+        # that a prefixed --downstream is written under its prefix.
+        dest_uri = 'registry://%s' % self.state.downstream_host
+        dest_repo = self.state.downstream_repository(repo_name)
 
         builder = PipelineBuilder(self.state.ctx)
         dest_spec = uri_module.parse_uri(dest_uri)
@@ -853,10 +916,12 @@ class ProxyRegistryHandler(
                     compression_type))
 
         output = builder.build_output(
-            dest_spec, repo_name, tag,
+            dest_spec, dest_repo, tag,
             layer_cache=layer_cache,
             filters_hash=filters_hash)
 
+        # The filters keep the client's own repository name: a
+        # filter labels its output with the image it was given.
         for filter_spec in reversed(filter_specs):
             output = builder.build_filter(
                 filter_spec, output,
@@ -892,8 +957,9 @@ class ProxyRegistryHandler(
         LOG.info(
             'Processing %s:%s -> registry://%s/%s:%s',
             repo_name, tag,
-            self.state.downstream_uri,
-            repo_name, tag)
+            self.state.downstream_host,
+            self.state.downstream_repository(repo_name),
+            tag)
 
         proxy_input = _ProxyInput(
             repo_name, tag, manifest_data,
@@ -928,8 +994,9 @@ class ProxyRegistryHandler(
         # tag. Auth tokens are scoped per repository,
         # not per tag, so one Image per repo suffices.
         img = input_registry.Image(
-            self.state.downstream_uri,
-            repo_name, 'latest',
+            self.state.downstream_host,
+            self.state.downstream_repository(repo_name),
+            'latest',
             secure=(not insecure),
             username=ctx_obj.get('USERNAME'),
             password=ctx_obj.get('PASSWORD'),
@@ -963,20 +1030,22 @@ class ProxyRegistryHandler(
         insecure = ctx_obj.get('INSECURE', False)
         scheme = 'http' if insecure else 'https'
         return '%s://%s%s' % (
-            scheme, self.state.downstream_uri, path)
+            scheme, self.state.downstream_host, path)
 
     def _downstream_manifest_url(self, repo_name,
                                  tag):
         """Build the downstream manifest URL."""
         return self._downstream_url(
             '/v2/%s/manifests/%s'
-            % (repo_name, tag))
+            % (self.state.downstream_repository(repo_name),
+               tag))
 
     def _downstream_blob_url(self, repo_name, digest):
         """Build the downstream blob URL."""
         return self._downstream_url(
             '/v2/%s/blobs/%s'
-            % (repo_name, digest))
+            % (self.state.downstream_repository(repo_name),
+               digest))
 
     def _pull_and_process(self, repo_name, tag):
         """Fetch from upstream, filter, push to
@@ -1070,6 +1139,39 @@ class ProxyRegistryHandler(
         finally:
             resp.close()
 
+    def _serve_session_manifest(self, repo_name, tag,
+                                with_body):
+        """Answer a manifest request from this session's cache.
+
+        What that cache is for, and why it is consulted only in
+        push-only mode, is on _ProxyState.served_manifests.
+
+        One responder for both methods: the GET and HEAD handlers
+        each carried a copy, differing only in the body write that
+        HEAD correctly omits -- the one difference between them
+        that must not be got wrong. Answers 404 when the session
+        holds nothing for the tag.
+        """
+        with self.state.lock:
+            rec = self.state.served_manifests.get(
+                (repo_name, tag))
+        if not rec:
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        self.send_response(200)
+        self.send_header(
+            'Content-Type',
+            sanitize_header_value(rec['content_type']))
+        self.send_header(
+            'Docker-Content-Digest', rec['digest'])
+        self.send_header(
+            'Content-Length', str(len(rec['data'])))
+        self.end_headers()
+        if with_body:
+            self.wfile.write(rec['data'])
+
     def _handle_pull_manifest(self, path):
         """Handle GET /v2/{name}/manifests/{ref} for
         pull-through.
@@ -1091,29 +1193,10 @@ class ProxyRegistryHandler(
             return
 
         # Push-only mode: answer post-push verification from the
-        # session cache, otherwise 404. With pull-through we never
-        # consult the cache (it holds the unfiltered pushed bytes).
+        # session cache, otherwise 404.
         if not self.state.upstream_uri:
-            with self.state.lock:
-                rec = self.state.served_manifests.get(
-                    (repo_name, tag))
-            if rec:
-                self.send_response(200)
-                self.send_header(
-                    'Content-Type',
-                    sanitize_header_value(
-                        rec['content_type']))
-                self.send_header(
-                    'Docker-Content-Digest',
-                    rec['digest'])
-                self.send_header(
-                    'Content-Length',
-                    str(len(rec['data'])))
-                self.end_headers()
-                self.wfile.write(rec['data'])
-                return
-            self.send_response(404)
-            self.end_headers()
+            self._serve_session_manifest(
+                repo_name, tag, with_body=True)
             return
 
         try:
@@ -1226,28 +1309,10 @@ class ProxyRegistryHandler(
             return
 
         # Push-only mode: answer post-push verification from the
-        # session cache, otherwise 404. With pull-through we never
-        # consult the cache (it holds the unfiltered pushed bytes).
+        # session cache, otherwise 404.
         if not self.state.upstream_uri:
-            with self.state.lock:
-                rec = self.state.served_manifests.get(
-                    (repo_name, tag))
-            if rec:
-                self.send_response(200)
-                self.send_header(
-                    'Content-Type',
-                    sanitize_header_value(
-                        rec['content_type']))
-                self.send_header(
-                    'Docker-Content-Digest',
-                    rec['digest'])
-                self.send_header(
-                    'Content-Length',
-                    str(len(rec['data'])))
-                self.end_headers()
-                return
-            self.send_response(404)
-            self.end_headers()
+            self._serve_session_manifest(
+                repo_name, tag, with_body=False)
             return
 
         try:

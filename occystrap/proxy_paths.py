@@ -41,6 +41,27 @@ REFERENCE_RE = re.compile(
 # characters. REPO_NAME_RE bounds each component's shape but not
 # their total length, so that is checked separately.
 MAX_REPO_NAME_LEN = 255
+# The tag branch of REFERENCE_RE is capped at 128 characters, but the
+# digest branch bounds neither half, so a reference is length checked
+# here too. 256 covers sha512. Unbounded, a `sha256:` followed by
+# tens of thousands of characters was accepted -- limited only by
+# http.server's request line -- and became a permanent key in
+# _ProxyState.pull_locks, which is never pruned, as well as a
+# downstream URL component and part of an auth scope.
+MAX_REFERENCE_LEN = 256
+# A rejected path is logged so that an operator can see what was
+# refused, but the path is client-supplied and only bounded by
+# http.server's request line, so the log line is bounded here
+# instead. Enough to read a plausible path in full.
+MAX_LOGGED_PATH_LEN = 256
+
+
+def _truncate_for_log(path):
+    """Bound a client-supplied path before it reaches the log."""
+    if len(path) <= MAX_LOGGED_PATH_LEN:
+        return path
+    return '%s... (%d characters)' % (
+        path[:MAX_LOGGED_PATH_LEN], len(path))
 
 
 class V2PathMixin:
@@ -83,16 +104,19 @@ class V2PathMixin:
             # status, which tells an operator nothing.
             LOG.warning(
                 'Rejecting V2 path which does not split into '
-                'a repository and a reference: %s', path)
+                'a repository and a reference: %s',
+                _truncate_for_log(path))
             return (None, None)
 
         repo_name, reference = parts
         if len(repo_name) > MAX_REPO_NAME_LEN or \
+                len(reference) > MAX_REFERENCE_LEN or \
                 not REPO_NAME_RE.match(repo_name) or \
                 not REFERENCE_RE.match(reference):
             LOG.warning(
                 'Rejecting V2 path which is not a valid '
-                'repository and reference: %s', path)
+                'repository and reference: %s',
+                _truncate_for_log(path))
             return (None, None)
 
         return (repo_name, reference)

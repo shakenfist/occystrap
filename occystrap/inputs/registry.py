@@ -188,6 +188,37 @@ class Image(ImageInput, util.ThreadSafeClientMixin):
         """Return 'https' or 'http' based on self.secure."""
         return 'https' if self.secure else 'http'
 
+    def _manifest_url(self, reference):
+        """The registry URL for a manifest by tag or digest."""
+        return '%s://%s/v2/%s/manifests/%s' % (
+            self._url_scheme(), self.registry,
+            self.image, reference)
+
+    def head_manifest_digest(self, reference):
+        """Return the digest the registry reports for a reference.
+
+        A HEAD, so the manifest itself is never transferred, offering
+        the manifest media types get_manifest() offers -- the same
+        constant, because an answer to a narrower offer is not
+        comparable with one to this offer. See
+        constants.MANIFEST_ACCEPT_TYPES.
+
+        The reference is explicit rather than this instance's tag:
+        a caller holding one Image per repository, as the proxy's
+        freshness probe does, asks about many tags through it.
+
+        Returns None when the registry sends no
+        Docker-Content-Digest header, which means the caller cannot
+        verify anything. Request failures propagate, because what a
+        check that could not be completed means is the caller's to
+        decide.
+        """
+        resp = self.request_url(
+            'HEAD', self._manifest_url(reference),
+            headers={
+                'Accept': constants.MANIFEST_ACCEPT_HEADER})
+        return resp.headers.get('Docker-Content-Digest')
+
     def get_manifest(self):
         """Fetch and return the distribution manifest.
 
@@ -200,19 +231,10 @@ class Image(ImageInput, util.ThreadSafeClientMixin):
         if self._manifest is not None:
             return self._manifest
 
-        moniker = self._url_scheme()
-
         r = self.request_url(
-            'GET',
-            '%s://%s/v2/%s/manifests/%s'
-            % (moniker, self.registry,
-               self.image, self.tag),
+            'GET', self._manifest_url(self.tag),
             headers={
-                'Accept': '%s,%s,%s,%s' % (
-                    constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
-                    constants.MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2,
-                    constants.MEDIA_TYPE_OCI_MANIFEST,
-                    constants.MEDIA_TYPE_OCI_INDEX)
+                'Accept': constants.MANIFEST_ACCEPT_HEADER
             })
 
         # Record the digest the registry reports for the tag
@@ -263,10 +285,7 @@ class Image(ImageInput, util.ThreadSafeClientMixin):
                         'Fetching matching manifest')
                     r2 = self.request_url(
                         'GET',
-                        '%s://%s/v2/%s/manifests/%s'
-                        % (moniker, self.registry,
-                           self.image,
-                           m['digest']),
+                        self._manifest_url(m['digest']),
                         headers={
                             'Accept': (
                                 '%s, %s' % (

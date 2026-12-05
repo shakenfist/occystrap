@@ -137,3 +137,95 @@ class TestRegistryInputManifestDigest(unittest.TestCase):
         img.clear_manifest_cache()
 
         self.assertIsNone(img.manifest_digest)
+
+
+class TestManifestAcceptHeader(unittest.TestCase):
+    """What a request for a tag offers, and that both requests
+    for a tag offer the same thing.
+
+    The freshness check compares the digest a HEAD reports now
+    against the digest a GET reported when the tag was cached.
+    Those two digests are comparable only while the two requests
+    make the same offer: asked for fewer manifest types, a registry
+    holding a multi-architecture tag answers with a platform
+    manifest instead of the index. One list in constants.py is what
+    holds that invariant, and these tests pin the relationship
+    rather than one side of it.
+    """
+
+    def _accept_of(self, call):
+        return call.kwargs['headers']['Accept']
+
+    def test_get_manifest_offers_the_shared_list(self):
+        img = _make_image()
+        img.request_url = mock.MagicMock(
+            return_value=_make_response(
+                constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
+                _make_manifest(), digest=INDEX_DIGEST))
+
+        img.get_manifest()
+
+        self.assertEqual(
+            constants.MANIFEST_ACCEPT_HEADER,
+            self._accept_of(img.request_url.call_args))
+
+    def test_head_offers_the_same_list_as_get(self):
+        """The relationship, asserted directly: one request's offer
+        is the other's, whatever the list happens to contain."""
+        head_img = _make_image()
+        head_img.request_url = mock.MagicMock(
+            return_value=_make_response(
+                constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
+                None, digest=INDEX_DIGEST))
+        head_img.head_manifest_digest('latest')
+
+        get_img = _make_image()
+        get_img.request_url = mock.MagicMock(
+            return_value=_make_response(
+                constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
+                _make_manifest(), digest=INDEX_DIGEST))
+        get_img.get_manifest()
+
+        self.assertEqual(
+            self._accept_of(get_img.request_url.call_args),
+            self._accept_of(head_img.request_url.call_args))
+
+    def test_the_shared_list_covers_every_manifest_type(self):
+        """A narrower list is the defect this guards against, so
+        the contents are pinned as well as the relationship."""
+        self.assertEqual(
+            (constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
+             constants.MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2,
+             constants.MEDIA_TYPE_OCI_MANIFEST,
+             constants.MEDIA_TYPE_OCI_INDEX),
+            constants.MANIFEST_ACCEPT_TYPES)
+
+    def test_head_requests_the_reference_it_was_given(self):
+        """A HEAD is sent to the reference asked about, not to the
+        tag the Image was built with: one Image serves a whole
+        repository."""
+        img = _make_image()
+        img.request_url = mock.MagicMock(
+            return_value=_make_response(
+                constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
+                None, digest=INDEX_DIGEST))
+
+        self.assertEqual(
+            INDEX_DIGEST, img.head_manifest_digest('v2.3'))
+
+        method, url = img.request_url.call_args.args
+        self.assertEqual('HEAD', method)
+        self.assertEqual(
+            'https://registry.example.com/v2/myimage'
+            '/manifests/v2.3', url)
+
+    def test_head_without_the_digest_header_is_none(self):
+        """A registry which sends no Docker-Content-Digest leaves
+        the caller unable to verify anything, which is reported as
+        None rather than guessed at."""
+        img = _make_image()
+        img.request_url = mock.MagicMock(
+            return_value=_make_response(
+                constants.MEDIA_TYPE_DOCKER_MANIFEST_V2, None))
+
+        self.assertIsNone(img.head_manifest_digest('latest'))
