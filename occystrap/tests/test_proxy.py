@@ -5,14 +5,17 @@ import hashlib
 import http.server
 import json
 import os
+import socket
 import threading
 import tempfile
 import unittest
 from unittest import mock
 
+import httpx
 import requests
 
 from occystrap import constants
+from occystrap.inputs import registry as input_registry
 from occystrap.inputs.dockerpush import (
     EmbeddedRegistryHandler,
 )
@@ -25,6 +28,14 @@ from occystrap.proxy import (
 from occystrap.util import (
     PathEscapeError, SafeHeaderMixin,
     safe_path_join, sanitize_header_value)
+
+
+# The real Image class, captured at import and imported from here by
+# the other proxy test modules rather than captured again in each.
+# They patch Image on occystrap.proxy or occystrap.proxy_freshness,
+# both the one module object this file imported, so inside a patched
+# test input_registry.Image is the mock, which cannot be autospecced.
+_IMAGE_SPEC = input_registry.Image
 
 
 def _start_test_proxy(state=None):
@@ -47,6 +58,76 @@ def _no_proxy_session():
     s = requests.Session()
     s.trust_env = False
     return s
+
+
+def _pipeline_output(mock_builder_cls):
+    """Wire a mocked PipelineBuilder to return one output.
+
+    Six tests need the same incantation to get a manifest PUT as far
+    as the output -- which is the part they are about -- and differ
+    only in what they do afterwards.
+    """
+    builder = mock_builder_cls.return_value
+    output = builder.build_output.return_value
+    output.requires_ordered_layers = True
+    output.fetch_callback = mock.MagicMock(return_value=True)
+    return builder, output
+
+
+def _raw_request(addr, method, path):
+    """Send one request on a socket of our own and return
+    (headers, body) as the proxy actually wrote them.
+
+    A client discards whatever a HEAD answers with, so nothing
+    asserted on a response object can tell a HEAD which sent a body
+    from one which did not -- and a stray body is read as the start
+    of the next response on a kept-alive connection.
+    """
+    request = (
+        '%s %s HTTP/1.1\r\n'
+        'Host: %s:%d\r\n'
+        'Connection: close\r\n\r\n'
+        % ((method, path) + addr)).encode()
+    chunks = []
+    with socket.create_connection(addr, timeout=60) as sock:
+        sock.sendall(request)
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    head, _, body = b''.join(chunks).partition(b'\r\n\r\n')
+    return head, body
+
+
+def _registry_image():
+    """A stand-in for an inputs.registry.Image.
+
+    Specced against the real class so that a test cannot keep
+    passing after the constructor or the request_url() it stands in
+    for has changed shape: a bare MagicMock accepts any signature,
+    which is how a wholly dead freshness probe survived a green
+    suite (GitHub issue #222).
+    """
+    return mock.create_autospec(_IMAGE_SPEC, instance=True)
+
+
+def _registry_resp(headers, body=None):
+    """A registry response the proxy can copy to a client.
+
+    Autospecced against httpx.Response, which is what the proxy
+    reads: an autospec raises AttributeError for any method httpx
+    does not define, where a MagicMock serves an API borrowed from
+    another HTTP library just as happily. Content-Length is derived
+    from the body rather than declared beside it, so a test cannot
+    pin a length the body does not have.
+    """
+    resp = mock.create_autospec(httpx.Response, instance=True)
+    resp.headers = dict(headers)
+    if body is not None:
+        resp.headers['Content-Length'] = str(len(body))
+        resp.iter_bytes.return_value = [body]
+    return resp
 
 
 def _upload_blob(sess, base, repo, data):
@@ -320,15 +401,8 @@ class TestProxyManifest(unittest.TestCase):
             self, mock_builder_cls):
         """Manifest PUT triggers pipeline processing
         and returns 201 on success."""
-        mock_builder = mock.MagicMock()
-        mock_builder_cls.return_value = mock_builder
-
-        mock_output = mock.MagicMock()
-        mock_output.requires_ordered_layers = True
-        mock_output.fetch_callback = \
-            mock.MagicMock(return_value=True)
-        mock_builder.build_output.return_value = \
-            mock_output
+        mock_builder, mock_output = _pipeline_output(
+            mock_builder_cls)
 
         (manifest_bytes, config_bytes,
          config_hex, layer_blobs) = \
@@ -420,15 +494,8 @@ class TestProxyManifest(unittest.TestCase):
         after processing (cleaned up only at proxy
         shutdown), so a concurrent push sharing a layer
         can still find it."""
-        mock_builder = mock.MagicMock()
-        mock_builder_cls.return_value = mock_builder
-
-        mock_output = mock.MagicMock()
-        mock_output.requires_ordered_layers = True
-        mock_output.fetch_callback = \
-            mock.MagicMock(return_value=True)
-        mock_builder.build_output.return_value = \
-            mock_output
+        mock_builder, mock_output = _pipeline_output(
+            mock_builder_cls)
 
         (manifest_bytes, config_bytes,
          config_hex, layer_blobs) = \
@@ -461,15 +528,8 @@ class TestProxyManifest(unittest.TestCase):
             self, mock_builder_cls):
         """Repository name and tag are extracted
         correctly from the manifest path."""
-        mock_builder = mock.MagicMock()
-        mock_builder_cls.return_value = mock_builder
-
-        mock_output = mock.MagicMock()
-        mock_output.requires_ordered_layers = True
-        mock_output.fetch_callback = \
-            mock.MagicMock(return_value=True)
-        mock_builder.build_output.return_value = \
-            mock_output
+        mock_builder, mock_output = _pipeline_output(
+            mock_builder_cls)
 
         (manifest_bytes, config_bytes,
          config_hex, layer_blobs) = \
@@ -489,16 +549,20 @@ class TestProxyManifest(unittest.TestCase):
             data=manifest_bytes)
         self.assertEqual(r.status_code, 201)
 
-        # Verify the downstream URI was built
-        # correctly
+        # The repository and the reference reach the output as
+        # the arguments build_output() takes. They are not
+        # composed into the destination URI, which carries the
+        # downstream host alone: uri.py splits a path on its last
+        # colon, so a reference which is a digest would come back
+        # as part of the repository name.
         call_args = \
             mock_builder.build_output.call_args
-        dest_spec = call_args[0][0]
-        # The dest spec should reference
-        # kolla/nova-api
-        self.assertIn(
-            'kolla/nova-api',
-            str(dest_spec))
+        dest_spec, image, tag = call_args[0]
+        self.assertEqual('kolla/nova-api', image)
+        self.assertEqual('2024.1', tag)
+        self.assertEqual('localhost:9999', dest_spec.host)
+        self.assertNotIn(
+            'kolla/nova-api', str(dest_spec))
 
 
 class TestProxyPostPushVerification(unittest.TestCase):
@@ -530,14 +594,8 @@ class TestProxyPostPushVerification(unittest.TestCase):
     @mock.patch(
         'occystrap.proxy.PipelineBuilder')
     def _push_image(self, repo, tag, mock_builder_cls):
-        mock_builder = mock.MagicMock()
-        mock_builder_cls.return_value = mock_builder
-        mock_output = mock.MagicMock()
-        mock_output.requires_ordered_layers = True
-        mock_output.fetch_callback = \
-            mock.MagicMock(return_value=True)
-        mock_builder.build_output.return_value = \
-            mock_output
+        mock_builder, mock_output = _pipeline_output(
+            mock_builder_cls)
 
         (manifest_bytes, config_bytes,
          config_hex, layer_blobs) = \
@@ -577,6 +635,15 @@ class TestProxyPostPushVerification(unittest.TestCase):
         self.assertEqual(
             r.headers.get('Content-Length'),
             str(len(manifest_bytes)))
+
+        # The length of a body it does not send: one responder
+        # serves this and the GET, and the body write is the only
+        # difference between them.
+        head, body = _raw_request(
+            ('127.0.0.1', self.port), 'HEAD',
+            '/v2/test/img/manifests/latest')
+        self.assertIn(b' 200 ', head.split(b'\r\n')[0])
+        self.assertEqual(b'', body)
 
     def test_get_manifest_by_tag_after_push(self):
         manifest_bytes, _ = self._push_image(
@@ -643,14 +710,8 @@ class TestProxyPostPushVerification(unittest.TestCase):
         # An OCI client may omit Content-Type; the served
         # verification response should fall back to the
         # manifest's own mediaType, not blindly assume one.
-        mock_builder = mock.MagicMock()
-        mock_builder_cls.return_value = mock_builder
-        mock_output = mock.MagicMock()
-        mock_output.requires_ordered_layers = True
-        mock_output.fetch_callback = \
-            mock.MagicMock(return_value=True)
-        mock_builder.build_output.return_value = \
-            mock_output
+        mock_builder, mock_output = _pipeline_output(
+            mock_builder_cls)
 
         (manifest_bytes, config_bytes,
          config_hex, layer_blobs) = _make_test_image()
@@ -702,14 +763,8 @@ class TestProxyVerificationWithUpstream(unittest.TestCase):
     @mock.patch('occystrap.proxy.PipelineBuilder')
     def test_cache_not_populated_or_consulted(
             self, mock_builder_cls):
-        mock_builder = mock.MagicMock()
-        mock_builder_cls.return_value = mock_builder
-        mock_output = mock.MagicMock()
-        mock_output.requires_ordered_layers = True
-        mock_output.fetch_callback = \
-            mock.MagicMock(return_value=True)
-        mock_builder.build_output.return_value = \
-            mock_output
+        mock_builder, mock_output = _pipeline_output(
+            mock_builder_cls)
 
         (manifest_bytes, config_bytes,
          config_hex, layer_blobs) = _make_test_image()
@@ -860,7 +915,7 @@ class TestProxyState(unittest.TestCase):
         self.assertEqual(state.blobs, {})
         self.assertEqual(state.images_processed, 0)
         self.assertEqual(state.images_failed, 0)
-        self.assertIsNone(state.downstream_uri)
+        self.assertEqual('', state.downstream_host)
         self.assertEqual(state.filter_strs, [])
 
     def test_state_with_config(self):
@@ -868,7 +923,7 @@ class TestProxyState(unittest.TestCase):
             downstream_uri='ghcr.io',
             filter_strs=['normalize-timestamps'])
         self.assertEqual(
-            state.downstream_uri, 'ghcr.io')
+            state.downstream_host, 'ghcr.io')
         self.assertEqual(
             state.filter_strs,
             ['normalize-timestamps'])
@@ -1252,15 +1307,8 @@ class TestBlobRefcounting(unittest.TestCase):
             self, mock_builder_cls):
         """After all manifests complete, all blob
         refcounts should be cleared."""
-        mock_builder = mock.MagicMock()
-        mock_builder_cls.return_value = mock_builder
-
-        mock_output = mock.MagicMock()
-        mock_output.requires_ordered_layers = True
-        mock_output.fetch_callback = \
-            mock.MagicMock(return_value=True)
-        mock_builder.build_output.return_value = \
-            mock_output
+        mock_builder, mock_output = _pipeline_output(
+            mock_builder_cls)
 
         (manifest_bytes, config_bytes,
          config_hex, layer_blobs) = \
@@ -1318,7 +1366,8 @@ class TestPullThrough(unittest.TestCase):
             server.shutdown()
 
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_manifest_get_cache_hit(
             self, mock_image_cls):
         """When downstream has the image and upstream
@@ -1333,24 +1382,23 @@ class TestPullThrough(unittest.TestCase):
             % hashlib.sha256(
                 manifest_data).hexdigest())
 
-        mock_img = mock.MagicMock()
+        mock_img = _registry_image()
         mock_image_cls.return_value = mock_img
 
-        mock_resp = mock.MagicMock()
-        mock_resp.headers = {
-            'Content-Type':
+        mock_resp = _registry_resp(
+            {'Content-Type':
                 constants
                 .MEDIA_TYPE_DOCKER_MANIFEST_V2,
-            'Docker-Content-Digest':
-                manifest_digest,
-            'Content-Length':
-                str(len(manifest_data)),
-        }
-        mock_resp.iter_bytes.return_value = [
-            manifest_data]
+             'Docker-Content-Digest':
+                manifest_digest},
+            manifest_data)
 
         # First call is cache check (GET), succeeds
         mock_img.request_url.return_value = mock_resp
+        # And upstream still reports the digest recorded when the
+        # tag was cached, which is what makes this a fresh hit.
+        mock_img.head_manifest_digest.return_value = (
+            manifest_digest)
         self.state.freshness.record('myimage', 'latest', manifest_digest)
 
         r = self.sess.get(
@@ -1369,7 +1417,8 @@ class TestPullThrough(unittest.TestCase):
     @mock.patch(
         'occystrap.proxy.PipelineBuilder')
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_manifest_get_cache_miss(
             self, mock_image_cls,
             mock_builder_cls):
@@ -1388,7 +1437,7 @@ class TestPullThrough(unittest.TestCase):
         call_count = [0]
 
         def image_side_effect(*args, **kwargs):
-            img = mock.MagicMock()
+            img = _registry_image()
 
             def request_url_effect(
                     method, url, headers=None,
@@ -1404,19 +1453,13 @@ class TestPullThrough(unittest.TestCase):
 
                 # Third call: cache hit (after
                 # processing)
-                resp = mock.MagicMock()
-                resp.headers = {
-                    'Content-Type':
+                return _registry_resp(
+                    {'Content-Type':
                         constants
                         .MEDIA_TYPE_DOCKER_MANIFEST_V2,
-                    'Docker-Content-Digest':
-                        manifest_digest,
-                    'Content-Length':
-                        str(len(manifest_data)),
-                }
-                resp.iter_bytes.return_value = [
-                    manifest_data]
-                return resp
+                     'Docker-Content-Digest':
+                        manifest_digest},
+                    manifest_data)
 
             img.request_url.side_effect = (
                 request_url_effect)
@@ -1463,26 +1506,22 @@ class TestPullThrough(unittest.TestCase):
             server.shutdown()
 
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_blob_get_proxies_from_downstream(
             self, mock_image_cls):
         """GET blob streams from downstream."""
         blob_data = b'layer data content'
 
-        mock_img = mock.MagicMock()
+        mock_img = _registry_image()
         mock_image_cls.return_value = mock_img
 
-        mock_resp = mock.MagicMock()
-        mock_resp.headers = {
-            'Content-Type':
+        mock_resp = _registry_resp(
+            {'Content-Type':
                 'application/octet-stream',
-            'Content-Length':
-                str(len(blob_data)),
-            'Docker-Content-Digest':
-                'sha256:abc123',
-        }
-        mock_resp.iter_bytes.return_value = [
-            blob_data]
+             'Docker-Content-Digest':
+                'sha256:abc123'},
+            blob_data)
         mock_img.request_url.return_value = mock_resp
 
         r = self.sess.get(
@@ -1492,12 +1531,13 @@ class TestPullThrough(unittest.TestCase):
         self.assertEqual(r.content, blob_data)
 
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_blob_get_returns_404_on_miss(
             self, mock_image_cls):
         """GET blob returns 404 when not in
         downstream."""
-        mock_img = mock.MagicMock()
+        mock_img = _registry_image()
         mock_image_cls.return_value = mock_img
 
         from occystrap.util import APIException
@@ -1512,24 +1552,24 @@ class TestPullThrough(unittest.TestCase):
         self.assertEqual(r.status_code, 404)
 
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_head_manifest_returns_200(
             self, mock_image_cls):
         """HEAD returns 200 when downstream has the
         image and upstream still agrees."""
-        mock_img = mock.MagicMock()
+        mock_img = _registry_image()
         mock_image_cls.return_value = mock_img
 
-        mock_resp = mock.MagicMock()
-        mock_resp.headers = {
-            'Content-Type':
+        mock_resp = _registry_resp(
+            {'Content-Type':
                 constants
                 .MEDIA_TYPE_DOCKER_MANIFEST_V2,
-            'Docker-Content-Digest':
+             'Docker-Content-Digest':
                 'sha256:abc123',
-            'Content-Length': '500',
-        }
+             'Content-Length': '500'})
         mock_img.request_url.return_value = mock_resp
+        mock_img.head_manifest_digest.return_value = 'sha256:abc123'
         self.state.freshness.record('myimage', 'latest', 'sha256:abc123')
 
         r = self.sess.head(
@@ -1542,12 +1582,13 @@ class TestPullThrough(unittest.TestCase):
             'sha256:abc123')
 
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_head_manifest_returns_404(
             self, mock_image_cls):
         """HEAD manifest returns 404 when image not
         in downstream."""
-        mock_img = mock.MagicMock()
+        mock_img = _registry_image()
         mock_image_cls.return_value = mock_img
 
         from occystrap.util import APIException
@@ -1582,12 +1623,13 @@ class TestPullThrough(unittest.TestCase):
             state.upstream_password, 'pass')
 
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_downstream_image_cached(
             self, mock_image_cls):
         """Downstream Image instances are cached
         per repo_name."""
-        mock_img = mock.MagicMock()
+        mock_img = _registry_image()
         mock_image_cls.return_value = mock_img
 
         from occystrap.util import APIException
@@ -1612,7 +1654,8 @@ class TestPullThrough(unittest.TestCase):
     @mock.patch(
         'occystrap.proxy.PipelineBuilder')
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_concurrent_pull_deduplicates(
             self, mock_image_cls,
             mock_builder_cls):
@@ -1633,34 +1676,28 @@ class TestPullThrough(unittest.TestCase):
         fetch_lock = threading.Lock()
 
         def image_side_effect(*args, **kwargs):
-            img = mock.MagicMock()
+            img = _registry_image()
             # Track per-instance call count
-            img._call_count = [0]
+            calls = [0]
 
             def request_url_effect(
                     method, url, headers=None,
                     stream=False):
-                img._call_count[0] += 1
-                if img._call_count[0] <= 2:
+                calls[0] += 1
+                if calls[0] <= 2:
                     from occystrap.util import (
                         APIException)
                     raise APIException(
                         'not found', 'GET', url,
                         404, '', {})
 
-                resp = mock.MagicMock()
-                resp.headers = {
-                    'Content-Type':
+                return _registry_resp(
+                    {'Content-Type':
                         constants
                         .MEDIA_TYPE_DOCKER_MANIFEST_V2,
-                    'Docker-Content-Digest':
-                        manifest_digest,
-                    'Content-Length':
-                        str(len(manifest_data)),
-                }
-                resp.iter_bytes.return_value = [
-                    manifest_data]
-                return resp
+                     'Docker-Content-Digest':
+                        manifest_digest},
+                    manifest_data)
 
             img.request_url.side_effect = (
                 request_url_effect)
@@ -1717,7 +1754,8 @@ class TestPullThrough(unittest.TestCase):
     @mock.patch(
         'occystrap.proxy.PipelineBuilder')
     @mock.patch(
-        'occystrap.proxy.input_registry.Image')
+        'occystrap.proxy.input_registry.Image',
+        autospec=True)
     def test_pull_uses_processing_semaphore(
             self, mock_image_cls,
             mock_builder_cls):
@@ -1744,33 +1782,27 @@ class TestPullThrough(unittest.TestCase):
                 manifest_data).hexdigest())
 
         def image_side_effect(*args, **kwargs):
-            img = mock.MagicMock()
-            img._call_count = [0]
+            img = _registry_image()
+            calls = [0]
 
             def request_url_effect(
                     method, url, headers=None,
                     stream=False):
-                img._call_count[0] += 1
-                if img._call_count[0] <= 2:
+                calls[0] += 1
+                if calls[0] <= 2:
                     from occystrap.util import (
                         APIException)
                     raise APIException(
                         'not found', 'GET', url,
                         404, '', {})
 
-                resp = mock.MagicMock()
-                resp.headers = {
-                    'Content-Type':
+                return _registry_resp(
+                    {'Content-Type':
                         constants
                         .MEDIA_TYPE_DOCKER_MANIFEST_V2,
-                    'Docker-Content-Digest':
-                        manifest_digest,
-                    'Content-Length':
-                        str(len(manifest_data)),
-                }
-                resp.iter_bytes.return_value = [
-                    manifest_data]
-                return resp
+                     'Docker-Content-Digest':
+                        manifest_digest},
+                    manifest_data)
 
             img.request_url.side_effect = (
                 request_url_effect)
@@ -1868,15 +1900,8 @@ class TestBuildOutputPipeline(unittest.TestCase):
             self, mock_builder_cls):
         """Existing push path still works after
         _process_image refactoring."""
-        mock_builder = mock.MagicMock()
-        mock_builder_cls.return_value = mock_builder
-
-        mock_output = mock.MagicMock()
-        mock_output.requires_ordered_layers = True
-        mock_output.fetch_callback = \
-            mock.MagicMock(return_value=True)
-        mock_builder.build_output.return_value = \
-            mock_output
+        mock_builder, mock_output = _pipeline_output(
+            mock_builder_cls)
 
         (manifest_bytes, config_bytes,
          config_hex, layer_blobs) = \

@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest import mock
 
+import httpx
 from click.testing import CliRunner
 
 from occystrap import constants
@@ -13,7 +14,7 @@ from occystrap.proxy import ProxyRegistryHandler, _ProxyState
 from occystrap.proxy_freshness import (
     FreshnessChecker, UpstreamManifestProbe)
 from occystrap.tests.test_proxy import (
-    _no_proxy_session, _start_test_proxy)
+    _IMAGE_SPEC, _no_proxy_session, _raw_request, _start_test_proxy)
 from occystrap.util import APIException
 
 
@@ -238,16 +239,39 @@ class TestFreshnessChecker(unittest.TestCase):
             ValueError, checker.is_fresh, 'repo', 'tag', None)
 
 
-def _downstream_resp(digest):
-    """Build a fake downstream manifest response."""
-    resp = mock.MagicMock()
+def _manifest_body(digest):
+    """The manifest body downstream holds for a digest.
+
+    Derived from the digest so that a test can tell the content a
+    re-fetch left downstream holding from the content it replaced.
+    Asserting on Docker-Content-Digest alone cannot: the header is
+    forwarded from the response the handler chose, so a handler
+    which sent the right header and the wrong body, or no body,
+    would pass.
+    """
+    return ('{"schemaVersion": 2, "content": "%s"}' % digest).encode()
+
+
+def _downstream_resp(digest, body=None):
+    """Build a fake downstream manifest response.
+
+    Autospecced against httpx.Response rather than a bare
+    MagicMock: the proxy copies the body with the httpx API, and a
+    MagicMock answers an API from any other HTTP library just as
+    happily, so the response the client actually receives would be
+    whatever the handler asked for. See the module docstring of
+    occystrap/tests/test_proxy_streaming.py.
+    """
+    if body is None:
+        body = _manifest_body(digest)
+    resp = mock.create_autospec(httpx.Response, instance=True)
     resp.headers = {
         'Content-Type':
             constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
         'Docker-Content-Digest': digest,
-        'Content-Length': '2',
+        'Content-Length': str(len(body)),
     }
-    resp.iter_bytes.return_value = [b'{}']
+    resp.iter_bytes.return_value = [body]
     return resp
 
 
@@ -271,7 +295,8 @@ class _FreshnessProxyFixture:
 
         # What downstream currently holds, or None
         self.held = {'digest': OLD}
-        self.downstream = mock.MagicMock()
+        self.downstream = mock.create_autospec(
+            _IMAGE_SPEC, instance=True)
         self.downstream.request_url.side_effect = (
             self._downstream_request)
 
@@ -305,6 +330,7 @@ class _FreshnessProxyFixture:
 
         self.server, port = _start_test_proxy(self.state)
         self.addCleanup(self.server.shutdown)
+        self.addr = ('127.0.0.1', port)
         self.base = 'http://127.0.0.1:%d' % port
         self.sess = _no_proxy_session()
         self.url = '%s/v2/myimage/manifests/latest' % self.base
@@ -314,6 +340,10 @@ class _FreshnessProxyFixture:
         if self.held['digest'] is None:
             raise APIException('not found', method, url, 404, '', {})
         return _downstream_resp(self.held['digest'])
+
+    def _raw_bytes(self, method):
+        return _raw_request(
+            self.addr, method, '/v2/myimage/manifests/latest')
 
     def _counters(self):
         return {
@@ -334,6 +364,7 @@ class TestProxyFreshness(
         r = self.sess.get(self.url)
         self.assertEqual(200, r.status_code)
         self.assertEqual(OLD, r.headers['Docker-Content-Digest'])
+        self.assertEqual(_manifest_body(OLD), r.content)
         self.assertEqual([], self.fetches)
         self.assertEqual(
             {'hits': 1, 'misses': 0, 'stale': 0, 'pulled': 1},
@@ -345,6 +376,7 @@ class TestProxyFreshness(
         r = self.sess.get(self.url)
         self.assertEqual(200, r.status_code)
         self.assertEqual(NEW, r.headers['Docker-Content-Digest'])
+        self.assertEqual(_manifest_body(NEW), r.content)
         self.assertEqual([('myimage', 'latest')], self.fetches)
         # NEW above is what the read-back returned, where the
         # probe before the fetch returned OLD: the read-back
@@ -377,10 +409,36 @@ class TestProxyFreshness(
         r = self.sess.head(self.url)
         self.assertEqual(200, r.status_code)
         self.assertEqual(OLD, r.headers['Docker-Content-Digest'])
+        # A HEAD carries the length of the body it would have
+        # sent, and none of the body itself.
+        self.assertEqual(
+            str(len(_manifest_body(OLD))),
+            r.headers['Content-Length'])
+        self.assertEqual(b'', r.content)
         self.assertEqual([], self.fetches)
         self.assertEqual(
             {'hits': 0, 'misses': 0, 'stale': 0, 'pulled': 0},
             self._counters())
+
+    def test_head_sends_no_body_where_a_get_sends_one(self):
+        """A HEAD answers with headers and nothing else.
+
+        The GET half is the control: it proves this test can see a
+        body at all, so the HEAD assertion is not vacuously true.
+        A stray body after a HEAD's headers is read as the start of
+        the next response on a kept-alive connection.
+        """
+        self.state.freshness.record('myimage', 'latest', OLD)
+
+        head, body = self._raw_bytes('GET')
+        self.assertIn(b' 200 ', head.split(b'\r\n')[0])
+        self.assertEqual(_manifest_body(OLD), body)
+
+        head, body = self._raw_bytes('HEAD')
+        self.assertIn(b' 200 ', head.split(b'\r\n')[0])
+        self.assertIn(
+            b'Content-Length: %d' % len(_manifest_body(OLD)), head)
+        self.assertEqual(b'', body)
 
     def test_head_miss_is_404_without_fetch(self):
         self.held['digest'] = None
@@ -630,29 +688,23 @@ class TestProxyFreshness(
         self.assertEqual(0, self.state.pull_cache_stale)
 
     @mock.patch(
-        'occystrap.proxy_freshness.input_registry.Image')
+        'occystrap.proxy_freshness.input_registry.Image',
+        autospec=True)
     def test_multi_arch_index_digest_is_fresh(self, mock_image_cls):
-        """Upstream is asked for every manifest type, so a
-        multi-architecture tag answers with its index digest,
-        which is what was recorded."""
+        """A multi-architecture tag whose index digest has not
+        changed is a hit, and the digest compared is the index
+        digest recorded when the tag was cached.
+
+        That the probe asks upstream in a way which answers with
+        the index digest rather than a platform manifest's is the
+        Image's business, and
+        test_registry_input_digest.py's
+        TestManifestAcceptHeader is where it is pinned.
+        """
         index_digest = 'sha256:' + 'c' * 64
-        upstream = mock.MagicMock()
-        mock_image_cls.return_value = upstream
+        upstream = mock_image_cls.return_value
+        upstream.head_manifest_digest.return_value = index_digest
 
-        def head(method, url, headers=None, stream=False):
-            accept = (headers or {}).get('Accept', '')
-            resp = mock.MagicMock()
-            # A registry offered a narrower set answers with
-            # a platform manifest instead of the index
-            if constants.MEDIA_TYPE_OCI_INDEX in accept and (
-                    constants.MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2
-                    in accept):
-                resp.headers = {'Docker-Content-Digest': index_digest}
-            else:
-                resp.headers = {'Docker-Content-Digest': NEW}
-            return resp
-
-        upstream.request_url.side_effect = head
         self.state.upstream_probe = UpstreamManifestProbe(
             'upstream.example.com')
         self.held['digest'] = OLD
@@ -663,17 +715,8 @@ class TestProxyFreshness(
         self.assertEqual([], self.fetches)
         self.assertEqual(1, self.state.pull_cache_hits)
         self.assertEqual(0, self.state.pull_cache_stale)
-
-        self.assertEqual(1, upstream.request_url.call_count)
-        args, kwargs = upstream.request_url.call_args
-        self.assertEqual('HEAD', args[0])
-        accept = kwargs['headers']['Accept'].split(',')
-        for media_type in (
-                constants.MEDIA_TYPE_DOCKER_MANIFEST_V2,
-                constants.MEDIA_TYPE_DOCKER_MANIFEST_LIST_V2,
-                constants.MEDIA_TYPE_OCI_MANIFEST,
-                constants.MEDIA_TYPE_OCI_INDEX):
-            self.assertIn(media_type, accept)
+        upstream.head_manifest_digest.assert_called_once_with(
+            'latest')
 
     def test_unverifiable_tag_is_refetched_end_to_end(self):
         """A registry which sends no Docker-Content-Digest.
@@ -857,7 +900,7 @@ class TestRecordingAfterPull(unittest.TestCase):
             self.cached['yes'] = True
 
         def make_image(registry, *args, **kwargs):
-            img = mock.MagicMock()
+            img = mock.create_autospec(_IMAGE_SPEC, instance=True)
             if registry == 'upstream.example.com':
                 img.manifest_digest = OLD
                 return img
@@ -874,7 +917,7 @@ class TestRecordingAfterPull(unittest.TestCase):
         patches = [
             mock.patch(
                 'occystrap.proxy.input_registry.Image',
-                side_effect=make_image),
+                autospec=True, side_effect=make_image),
             mock.patch('occystrap.proxy.PipelineBuilder'),
             mock.patch.object(
                 ProxyRegistryHandler, '_run_pipeline',
@@ -907,20 +950,31 @@ class TestRecordingAfterPull(unittest.TestCase):
 
 
 class TestUpstreamManifestProbe(unittest.TestCase):
-    """The probe's Image cache and request budget."""
+    """The probe's Image cache and request budget.
+
+    Every patch of the Image class here is autospecced, and every
+    instance it hands out is specced too. Without that the probe
+    can be wholly dead with this file green: a MagicMock accepts
+    any constructor signature, so a renamed Image parameter leaves
+    proxy_freshness building it with a keyword it no longer takes.
+    The TypeError surfaces inside the probe, where
+    FreshnessChecker treats a check it could not complete as an
+    upstream outage and reports fresh -- so freshness checking
+    switches off for ever and the proxy looks like a perfect
+    cache. See GitHub issue #222.
+    """
 
     def setUp(self):
         self.built = []
         patch = mock.patch(
             'occystrap.proxy_freshness.input_registry.Image',
-            side_effect=self._make_image)
+            autospec=True, side_effect=self._make_image)
         self.image_cls = patch.start()
         self.addCleanup(patch.stop)
 
     def _make_image(self, *args, **kwargs):
-        img = mock.MagicMock()
-        img.request_url.return_value = mock.MagicMock(
-            headers={'Docker-Content-Digest': OLD})
+        img = mock.create_autospec(_IMAGE_SPEC, instance=True)
+        img.head_manifest_digest.return_value = OLD
         self.built.append((args, kwargs, img))
         return img
 
@@ -950,11 +1004,12 @@ class TestUpstreamManifestProbe(unittest.TestCase):
         probe = UpstreamManifestProbe('upstream.example.com')
         ready = threading.Barrier(2)
 
-        slow = mock.patch(
-            'occystrap.proxy_freshness.input_registry.Image',
-            side_effect=self._slow_image)
-        slow.start()
-        self.addCleanup(slow.stop)
+        # The autospecced patch from setUp is reused with a slower
+        # side effect rather than stacked with a second patch of the
+        # same attribute: mock refuses to autospec an attribute which
+        # is already mocked out, and dropping the autospec to stack
+        # them is what this file's docstring says not to do.
+        self.image_cls.side_effect = self._slow_image
 
         def go():
             ready.wait()
@@ -984,12 +1039,28 @@ class TestUpstreamManifestProbe(unittest.TestCase):
         _, kwargs, _ = self.built[0]
         self.assertEqual(0, kwargs['retries'])
 
-    def test_missing_digest_header_is_none(self):
+    def test_no_digest_from_upstream_is_none(self):
+        """An unverifiable answer is passed up as None.
+
+        The Image reports None when the registry sends no
+        Docker-Content-Digest header -- see
+        test_registry_input_digest.py -- and the probe must not turn
+        that into a digest of its own.
+        """
         probe = UpstreamManifestProbe('upstream.example.com')
         probe('one', 'latest')
         _, _, img = self.built[0]
-        img.request_url.return_value = mock.MagicMock(headers={})
+        img.head_manifest_digest.return_value = None
         self.assertIsNone(probe('one', 'latest'))
+
+    def test_the_tag_asked_about_is_the_tag_passed(self):
+        """One Image serves every tag in its repository, so the
+        tag has to reach the request rather than the construction:
+        the Image is built with 'latest' whatever is asked for."""
+        probe = UpstreamManifestProbe('upstream.example.com')
+        probe('one', 'v2.3')
+        _, _, img = self.built[0]
+        img.head_manifest_digest.assert_called_once_with('v2.3')
 
 
 class TestProxyStateProbe(unittest.TestCase):

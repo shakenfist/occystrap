@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 from occystrap.proxy import ProxyRegistryHandler, _ProxyState
-from occystrap.proxy_paths import V2PathMixin
+from occystrap.proxy_paths import MAX_LOGGED_PATH_LEN, V2PathMixin
 from occystrap.tests.test_proxy import (
     _no_proxy_session, _start_test_proxy)
 
@@ -141,6 +141,32 @@ class TestManifestPaths(unittest.TestCase):
             self.handler._parse_manifest_path(
                 '/v2/%s/manifests/latest' % (long_name + '/ab')))
 
+    def test_a_reference_is_bounded_at_256(self):
+        """The tag branch of the pattern caps a tag at 128
+        characters, but the digest branch bounds neither half, so
+        the length is checked separately. 256 covers sha512.
+
+        Unbounded, a 'sha256:' followed by tens of thousands of
+        characters was accepted -- limited only by http.server's
+        request line -- and became a permanent key in
+        _ProxyState.pull_locks, which is never pruned, as well as a
+        downstream URL component and part of an auth scope.
+        """
+        longest = 'sha256:' + 'a' * (256 - len('sha256:'))
+        self.assertEqual(256, len(longest))
+        self.assertEqual(
+            ('myimage', longest),
+            self.handler._parse_manifest_path(
+                '/v2/myimage/manifests/%s' % longest))
+        self.assertEqual(
+            (None, None),
+            self.handler._parse_manifest_path(
+                '/v2/myimage/manifests/%sa' % longest))
+        self.assertEqual(
+            (None, None),
+            self.handler._parse_blob_path(
+                '/v2/myimage/blobs/sha256:%s' % ('a' * 65000)))
+
     def test_both_shapes_of_rejection_are_logged(self):
         """The handlers answer a rejection with a bare status, so
         the log line is the only thing which says why."""
@@ -153,6 +179,40 @@ class TestManifestPaths(unittest.TestCase):
             self.assertIn(
                 'Rejecting V2 path', '\n'.join(logged.output),
                 path)
+
+    def test_a_rejected_path_is_bounded_before_it_is_logged(self):
+        """The length bound stops a 65,000-character reference
+        becoming a permanent pull_locks key, but the rejection is
+        still logged, and the path is client-supplied text whose
+        only other bound is http.server's request line. So an
+        unauthenticated client could write 65,000 characters per
+        request into the operator's log."""
+        path = '/v2/myimage/manifests/sha256:%s' % ('a' * 65000)
+        with self.assertLogs(
+                'occystrap.proxy_paths',
+                level='WARNING') as logged:
+            self.handler._parse_manifest_path(path)
+
+        line = '\n'.join(logged.output)
+        self.assertIn('Rejecting V2 path', line)
+        self.assertIn('(%d characters)' % len(path), line)
+        self.assertLess(len(line), 2 * MAX_LOGGED_PATH_LEN)
+
+    def test_a_plausible_path_is_logged_in_full(self):
+        """Truncation must not cost the diagnostic: what an
+        operator actually sees rejected is a short path. Asserting
+        only that the path appears is not enough -- a path cut at
+        256 characters appears too -- so the line must also carry
+        no truncation marker."""
+        path = '/v2/../secret/manifests/latest'
+        with self.assertLogs(
+                'occystrap.proxy_paths',
+                level='WARNING') as logged:
+            self.handler._parse_manifest_path(path)
+
+        line = '\n'.join(logged.output)
+        self.assertTrue(line.endswith(path), line)
+        self.assertNotIn('characters)', line)
 
     def test_a_path_which_does_not_split_in_two_is_rejected(self):
         """The separator may be absent, or appear more than once.
