@@ -171,6 +171,27 @@ def parse_filter(filter_string):
     return FilterSpec(name=name.strip(), options=options)
 
 
+def split_registry_spec(spec):
+    """Split a bare registry spec into host and repository prefix.
+
+    For `--downstream`, which is not a URI: a registry host,
+    optionally followed by a repository prefix every repository
+    pushed or fetched sits under. `ghcr.io/myorg` with the
+    repository `kolla/nova-api` means
+    `ghcr.io/myorg/kolla/nova-api`, so the prefix is part of a
+    repository name and the host is not. Keeping them in one string
+    and using it where a host belongs drops the prefix.
+
+    Returns:
+        Tuple of (host, prefix), each '' when absent.
+    """
+    if not spec:
+        return '', ''
+
+    host, _, prefix = spec.partition('/')
+    return host, prefix.strip('/')
+
+
 def parse_registry_host(uri_spec):
     """Return the registry host from a registry:// URI.
 

@@ -164,7 +164,7 @@ occystrap proxy --downstream REGISTRY [-f FILTER]... [--listen HOST:PORT] [--con
 
 | Option | Description |
 |--------|-------------|
-| `--downstream REGISTRY`, `-d` | Downstream registry host (required, e.g., `ghcr.io/myorg`) |
+| `--downstream REGISTRY`, `-d` | Downstream registry host, optionally followed by a repository prefix (required, e.g., `ghcr.io` or `ghcr.io/myorg`) |
 | `--upstream REGISTRY`, `-u` | Upstream registry for pull-through (e.g., `docker.io`, `user:pass@registry.example.com`) |
 | `--listen HOST:PORT`, `-l` | Listen address (default: `127.0.0.1:5050`) |
 | `-f FILTER` | Filter(s) to apply (can be specified multiple times) |
@@ -183,9 +183,15 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
   to the downstream registry
 - Multiple images are processed concurrently (limited by `--concurrency`)
 - Docker sees 201 on success and 500 on failure
-- Repository names from the push are passed through to the downstream
-  registry as-is (e.g., `localhost:5050/kolla/nova-api:latest` becomes
-  `REGISTRY/kolla/nova-api:latest`), but they must first satisfy the
+- A `--downstream` with a repository prefix puts every repository
+  under it: `--downstream ghcr.io/myorg` writes a pushed
+  `kolla/nova-api` to `ghcr.io/myorg/kolla/nova-api`, and reads it back
+  from there on the pull path. The prefix is part of a repository name,
+  so it is also part of the auth scope the proxy asks the downstream
+  registry for
+- Repository names from the push are otherwise passed through to the
+  downstream registry as-is (e.g., `localhost:5050/kolla/nova-api:latest`
+  becomes `REGISTRY/kolla/nova-api:latest`), but they must first satisfy the
   registry V2 API's grammar: lowercase components joined by `.`, `_`,
   `__` or runs of `-`, a whole name of at most 255 characters, and a
   reference which is a tag of at most 128 characters or a digest, the
@@ -234,6 +240,16 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
     (`/v2/{name}/manifests/sha256:...`) is never checked, because a
     digest names immutable content: if downstream holds it, it is
     current by definition and no upstream request is made
+  - A manifest requested by digest which downstream does *not* hold
+    cannot be filled while a filter is configured, and answers 502.
+    The fetch pushes the filtered image downstream under the reference
+    it was asked for, and a spec-compliant registry checks that a
+    manifest `PUT` to a digest hashes to that digest -- which a
+    manifest whose layers have been rewritten does not. With no
+    filters the digests match and the fetch succeeds. A pull by digest
+    of content already cached is unaffected, which is the usual case,
+    because something pulled it by tag first (tracked as GitHub issue
+    #231)
   - If upstream cannot be reached for a check, the cached content is
     served rather than an error, so an upstream outage does not take
     the cache down with it. A check which failed still counts as a

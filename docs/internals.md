@@ -249,7 +249,8 @@ occystrap proxy --listen 127.0.0.1:5050 \
 The proxy consists of four main components:
 
 - `_ProxyState` - Shared state between HTTP handler threads and the main
-  process. Holds temp_dir, downstream_uri, filter_strs, layer_cache, in-progress
+  process. Holds temp_dir, the downstream registry's host and repository
+  prefix (see *The downstream registry's name*), filter_strs, layer_cache, in-progress
   uploads, completed blobs, blob reference counts, diff_id_map (cross-image
   diff_id tracking for filtered layers), and statistics. All mutations
   protected by a lock. A processing semaphore limits concurrent manifest
@@ -474,6 +475,28 @@ not just the freshness probe.
   branch answers from `state.blobs` before any validation. The
   manifest PUT is where a push is refused, which is the point at which
   a repository name would otherwise reach the downstream registry.
+
+**The downstream registry's name:**
+
+`--downstream` is a registry host optionally followed by a repository
+prefix, which `ghcr.io/myorg` -- the form every example here uses --
+makes the documented default rather than an edge case. The two halves
+are not interchangeable: the host is a URL's authority, while the
+prefix is part of a repository name, so it belongs after `/v2/` in a
+URL, in the name written downstream, and in the auth scope asked of
+the downstream registry.
+
+`uri.split_registry_spec()` splits them, `_ProxyState` does that once
+at construction and keeps no un-split value, and
+`_ProxyState.downstream_repository()` is what composes a client's
+repository name with the prefix. Every downstream read, write and auth
+scope goes through it, so a prefix reaches all of them or none: the
+push destination, the cached `input_registry.Image` used for
+authenticated reads, and the manifest and blob URLs. Passing the
+un-split value where a host belonged pushed `ghcr.io/myorg` plus
+`kolla/nova-api` to `ghcr.io/kolla/nova-api`, and built pull URLs of
+`https://ghcr.io/myorg/v2/...`, which no registry serves -- a registry
+answers its API at the host root.
 
 **Upstream freshness:**
 

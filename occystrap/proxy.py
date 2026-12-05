@@ -66,6 +66,14 @@ class _ProxyState:
     All mutations to uploads, blobs,
     active_processing, pull_locks, downstream_images,
     and statistics must be protected by the lock.
+
+    The downstream registry is held as two values,
+    downstream_host and downstream_prefix, because
+    --downstream may carry a repository prefix which
+    is part of a repository name rather than part of
+    a host. Use downstream_repository() to name a
+    repository downstream; nothing should rejoin the
+    two by hand.
     """
 
     def __init__(self, temp_dir=None,
@@ -79,7 +87,12 @@ class _ProxyState:
                  upstream_password=None,
                  upstream_check_interval=0):
         self.temp_dir = temp_dir
-        self.downstream_uri = downstream_uri
+        # Split once, and the raw value not kept: there is no
+        # un-split attribute left for a call site to use where a
+        # host belongs, which pushed `ghcr.io/myorg` plus
+        # `kolla/nova-api` to `ghcr.io/kolla/nova-api`.
+        self.downstream_host, self.downstream_prefix = (
+            uri_module.split_registry_spec(downstream_uri))
         self.filter_strs = filter_strs or []
         self.layer_cache = layer_cache
         self.ctx = ctx
@@ -208,6 +221,18 @@ class _ProxyState:
         with self._upstream_probe_lock:
             self._upstream_probe = probe
 
+    def downstream_repository(self, repo_name):
+        """The name a client's repo_name has downstream:
+        --downstream's prefix, then the client's own name.
+
+        Every downstream read, write and auth scope goes through
+        here, so a prefixed --downstream reaches all of them or
+        none.
+        """
+        if not self.downstream_prefix:
+            return repo_name
+        return '%s/%s' % (self.downstream_prefix, repo_name)
+
     @contextlib.contextmanager
     def processing(self):
         """Account for one image being processed, and hold a
@@ -226,6 +251,12 @@ class _ProxyState:
         order is written once rather than being got right at each
         call site. It was not: the pull path acquired first and
         counted afterwards, which is GitHub issue #225.
+
+        The count starts when the handler calls this, not when the
+        request was accepted, so a request already dispatched but
+        not yet here is invisible to a drain. Closing that window
+        means counting at accept time, which would also count the
+        requests this proxy answers without processing anything.
         """
         with self.lock:
             self.active_processing += 1
@@ -861,9 +892,10 @@ class ProxyRegistryHandler(
         # downstream URLs and the auth scope all named a
         # repository _parse_v2_path() had never validated. They
         # are passed to build_output() as the arguments it takes
-        # instead.
-        downstream = self.state.downstream_uri
-        dest_uri = 'registry://%s' % downstream
+        # instead -- and the repository is the downstream one, so
+        # that a prefixed --downstream is written under its prefix.
+        dest_uri = 'registry://%s' % self.state.downstream_host
+        dest_repo = self.state.downstream_repository(repo_name)
 
         builder = PipelineBuilder(self.state.ctx)
         dest_spec = uri_module.parse_uri(dest_uri)
@@ -884,10 +916,12 @@ class ProxyRegistryHandler(
                     compression_type))
 
         output = builder.build_output(
-            dest_spec, repo_name, tag,
+            dest_spec, dest_repo, tag,
             layer_cache=layer_cache,
             filters_hash=filters_hash)
 
+        # The filters keep the client's own repository name: a
+        # filter labels its output with the image it was given.
         for filter_spec in reversed(filter_specs):
             output = builder.build_filter(
                 filter_spec, output,
@@ -923,8 +957,9 @@ class ProxyRegistryHandler(
         LOG.info(
             'Processing %s:%s -> registry://%s/%s:%s',
             repo_name, tag,
-            self.state.downstream_uri,
-            repo_name, tag)
+            self.state.downstream_host,
+            self.state.downstream_repository(repo_name),
+            tag)
 
         proxy_input = _ProxyInput(
             repo_name, tag, manifest_data,
@@ -959,8 +994,9 @@ class ProxyRegistryHandler(
         # tag. Auth tokens are scoped per repository,
         # not per tag, so one Image per repo suffices.
         img = input_registry.Image(
-            self.state.downstream_uri,
-            repo_name, 'latest',
+            self.state.downstream_host,
+            self.state.downstream_repository(repo_name),
+            'latest',
             secure=(not insecure),
             username=ctx_obj.get('USERNAME'),
             password=ctx_obj.get('PASSWORD'),
@@ -994,20 +1030,22 @@ class ProxyRegistryHandler(
         insecure = ctx_obj.get('INSECURE', False)
         scheme = 'http' if insecure else 'https'
         return '%s://%s%s' % (
-            scheme, self.state.downstream_uri, path)
+            scheme, self.state.downstream_host, path)
 
     def _downstream_manifest_url(self, repo_name,
                                  tag):
         """Build the downstream manifest URL."""
         return self._downstream_url(
             '/v2/%s/manifests/%s'
-            % (repo_name, tag))
+            % (self.state.downstream_repository(repo_name),
+               tag))
 
     def _downstream_blob_url(self, repo_name, digest):
         """Build the downstream blob URL."""
         return self._downstream_url(
             '/v2/%s/blobs/%s'
-            % (repo_name, digest))
+            % (self.state.downstream_repository(repo_name),
+               digest))
 
     def _pull_and_process(self, repo_name, tag):
         """Fetch from upstream, filter, push to

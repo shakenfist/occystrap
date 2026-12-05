@@ -30,11 +30,11 @@ from occystrap.util import (
     safe_path_join, sanitize_header_value)
 
 
-# The real Image class, captured at import. These tests patch
-# occystrap.proxy.input_registry.Image, which is an attribute of the
-# same module object this file imported, so inside a patched test
-# input_registry.Image is the mock -- and mock.create_autospec()
-# refuses to spec a mock.
+# The real Image class, captured at import and imported from here by
+# the other proxy test modules rather than captured again in each.
+# They patch Image on occystrap.proxy or occystrap.proxy_freshness,
+# both the one module object this file imported, so inside a patched
+# test input_registry.Image is the mock, which cannot be autospecced.
 _IMAGE_SPEC = input_registry.Image
 
 
@@ -915,7 +915,7 @@ class TestProxyState(unittest.TestCase):
         self.assertEqual(state.blobs, {})
         self.assertEqual(state.images_processed, 0)
         self.assertEqual(state.images_failed, 0)
-        self.assertIsNone(state.downstream_uri)
+        self.assertEqual('', state.downstream_host)
         self.assertEqual(state.filter_strs, [])
 
     def test_state_with_config(self):
@@ -923,7 +923,7 @@ class TestProxyState(unittest.TestCase):
             downstream_uri='ghcr.io',
             filter_strs=['normalize-timestamps'])
         self.assertEqual(
-            state.downstream_uri, 'ghcr.io')
+            state.downstream_host, 'ghcr.io')
         self.assertEqual(
             state.filter_strs,
             ['normalize-timestamps'])

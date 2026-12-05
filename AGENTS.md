@@ -237,7 +237,11 @@ changes, and a second copy here would be the one that went stale.
   [docs/internals.md](docs/internals.md). `_handle_pull_blob` proxies blob
   GETs from downstream. Per-image locks (`pull_locks`) prevent duplicate upstream
   fetches. `_build_output_pipeline()` and `_run_pipeline()` are shared
-  between push and pull paths. Cached `input_registry.Image` instances
+  between push and pull paths. A repository name used downstream must be
+  composed with `state.downstream_repository()`, and a downstream URL's
+  host must come from `state.downstream_host`: `--downstream` may carry
+  a repository prefix, and there is deliberately no un-split attribute
+  to reach for instead. Cached `input_registry.Image` instances
   in `state.downstream_images` provide authenticated downstream reads
 - **Create a synthetic input**: Follow `_ProxyInput` in `proxy.py` as a
   reference for creating an `ImageInput` subclass that yields

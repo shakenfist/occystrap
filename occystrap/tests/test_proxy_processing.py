@@ -267,8 +267,12 @@ class TestBothPathsAccountTheSameWay(unittest.TestCase):
             output.requires_ordered_layers = True
             output.fetch_callback = mock.MagicMock(
                 return_value=True)
-            builder.build_output.side_effect = (
-                lambda *a, **k: built.set() or output)
+
+            def _built_output(*a, **k):
+                built.set()
+                return output
+
+            builder.build_output.side_effect = _built_output
 
             def push():
                 r = sess.put(

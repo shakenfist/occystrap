@@ -49,6 +49,19 @@ MAX_REPO_NAME_LEN = 255
 # _ProxyState.pull_locks, which is never pruned, as well as a
 # downstream URL component and part of an auth scope.
 MAX_REFERENCE_LEN = 256
+# A rejected path is logged so that an operator can see what was
+# refused, but the path is client-supplied and only bounded by
+# http.server's request line, so the log line is bounded here
+# instead. Enough to read a plausible path in full.
+MAX_LOGGED_PATH_LEN = 256
+
+
+def _truncate_for_log(path):
+    """Bound a client-supplied path before it reaches the log."""
+    if len(path) <= MAX_LOGGED_PATH_LEN:
+        return path
+    return '%s... (%d characters)' % (
+        path[:MAX_LOGGED_PATH_LEN], len(path))
 
 
 class V2PathMixin:
@@ -91,7 +104,8 @@ class V2PathMixin:
             # status, which tells an operator nothing.
             LOG.warning(
                 'Rejecting V2 path which does not split into '
-                'a repository and a reference: %s', path)
+                'a repository and a reference: %s',
+                _truncate_for_log(path))
             return (None, None)
 
         repo_name, reference = parts
@@ -101,7 +115,8 @@ class V2PathMixin:
                 not REFERENCE_RE.match(reference):
             LOG.warning(
                 'Rejecting V2 path which is not a valid '
-                'repository and reference: %s', path)
+                'repository and reference: %s',
+                _truncate_for_log(path))
             return (None, None)
 
         return (repo_name, reference)

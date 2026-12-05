@@ -328,7 +328,7 @@ length, so new tests go in new modules.
 | 1. Upstream freshness and layer cache tests | [PLAN-registry-proxy-future-phase-01-freshness.md](PLAN-registry-proxy-future-phase-01-freshness.md) | Complete | b91b43e (#216) |
 | 2. Pull-through functional tests | [PLAN-registry-proxy-future-phase-02-functional-tests.md](PLAN-registry-proxy-future-phase-02-functional-tests.md) | Complete | dc4aa1c (#219) |
 | 3. Push audit | [PLAN-registry-proxy-future-phase-03-push-audit.md](PLAN-registry-proxy-future-phase-03-push-audit.md) | Complete | fa23c5f (#229) |
-| 4. Findings resolution | No phase plan: a themed batch of the audit's issues, not a planned phase | Complete | |
+| 4. Findings resolution | No phase plan: a themed batch of the audit's issues, not a planned phase | Complete | PR #230; a themed batch records no phase commit |
 
 Phase 1 covers the cache invalidation work of *Planned Work* item 1
 together with the unit tests of item 2, which share the test
@@ -342,6 +342,13 @@ This table replaced a flat implementation sequence on 2026-12-02.
 The plan predates `PLAN-TEMPLATE.md` and had no phase structure, so
 there was nowhere to record a phase's status, nor the merge commit
 the push-audit phase needs to know what to audit.
+
+Phase 4's *Merged* cell names its pull request rather than a merge
+commit. The commits of phases 1 to 3 are there because a later phase
+has to audit them: `git diff b91b43e^1 b91b43e` is what phase 3 read.
+Nothing audits phase 4 -- it *is* the audit's resolution -- so the
+pull request, where the dispositions are argued, is the useful
+reference.
 
 ## Push audit
 
@@ -440,7 +447,7 @@ issue, each with its tests proven by mutation.
 | Issue | Outcome |
 |---|---|
 | #222 | **Fixed.** Every patch of the `Image` class is autospecced and every instance specced; response fixtures are `mock.create_autospec(httpx.Response)` with `Content-Length` derived from the body; two tests that asserted a header now assert the bytes, and a new one reads the socket, because a client discards whatever a HEAD answers with. Finding 9 is fixed by the same commit. |
-| #223 | **Fixed.** The repository and reference are passed to `build_output()` as the arguments it takes, and the destination URI carries the downstream host alone, so nothing a client supplied is in a string another parser will take apart. `MAX_REFERENCE_LEN` is 256, which closes finding 8. |
+| #223 | **Fixed.** The repository and reference are passed to `build_output()` as the arguments it takes, and the destination URI carries the downstream host alone, so nothing a client supplied is in a string another parser will take apart. `MAX_REFERENCE_LEN` is 256, which closes finding 8. The review round that followed found that the same change had started reading the whole of `--downstream` as that host, dropping a repository prefix; see below. |
 | #225 | **Fixed.** `_ProxyState.processing()` is the one ordering: count under the lock, then wait for a slot. Both paths call it. |
 | #226 | **Fixed.** `constants.MANIFEST_ACCEPT_TYPES`, offered through a new `Image.head_manifest_digest()`, which also removes the third copy of the manifest URL template. The tests assert the relationship -- the GET's offer is the HEAD's -- rather than one side of it. |
 | #227 | **Fixed.** All seven items, in one visit to the three pages: findings 6, 7, 12, 14, 15, 16, 17, 18 and 21. |
@@ -454,6 +461,20 @@ Findings 19 and 20 were declined in this plan when the audit ran and
 are unchanged. Of finding 20's four spots worth trimming, none was
 touched: `occystrap/proxy_freshness.py` grew a little less than it
 shrank, and a prose trim is still its own visit.
+
+The batch's own review found one regression in it, which is recorded
+here because it is the kind of thing a reader of #223 will want: moving
+the repository name out of the destination URI took the destination
+*host* from `--downstream` as well, and `--downstream ghcr.io/myorg`
+is a host plus a repository prefix. The prefix was dropped, so a push
+went to `ghcr.io/kolla/nova-api`. `uri.split_registry_spec()` and
+`_ProxyState.downstream_repository()` now hold that split in one place
+each -- the same shape of fix as the rest of the batch -- which also
+made a prefixed `--downstream` work on the pull path, where it never
+had: those URLs put the prefix before `/v2/`. A new finding of the
+batch's own, that a pull by digest cannot fill a cold cache while a
+filter is configured, is filed as #231 and documented rather than
+fixed: the fix is an API behaviour change.
 
 ### Stated gaps
 

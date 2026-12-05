@@ -40,15 +40,22 @@ class LayerCacheTestBase(unittest.TestCase):
         self.cache = LayerCache(
             os.path.join(self.tmp.name, 'cache.json'))
 
+        # autospec, so that the arguments these tests unpack are
+        # checked against build_output()'s real signature. Without
+        # it an unspecced class attribute accepts any call and does
+        # not receive self, which is both the fragility GitHub issue
+        # #222 was about and an off-by-one waiting for whoever adds
+        # autospec later.
         patcher = mock.patch.object(
-            PipelineBuilder, 'build_output')
+            PipelineBuilder, 'build_output', autospec=True)
         self.build_output = patcher.start()
         self.addCleanup(patcher.stop)
         self.build_output.return_value = mock.MagicMock()
 
         patcher = mock.patch.object(
-            PipelineBuilder, 'build_filter',
-            side_effect=lambda spec, output, **kw: output)
+            PipelineBuilder, 'build_filter', autospec=True,
+            side_effect=(
+                lambda self, spec, output, **kw: output))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -154,13 +161,13 @@ class TestDownstreamDestination(LayerCacheTestBase):
     _parse_v2_path() had never seen (GitHub issue #223).
     """
 
-    def _destination(self, repo_name, tag):
-        state = _ProxyState(
-            downstream_uri='downstream.example.com')
+    def _destination(self, repo_name, tag,
+                     downstream='downstream.example.com'):
+        state = _ProxyState(downstream_uri=downstream)
         _FakeHandler(state)._build_output_pipeline(
             repo_name, tag)
         args = self.build_output.call_args.args
-        dest_spec, image, reference = args
+        _, dest_spec, image, reference = args
         return dest_spec, image, reference
 
     def test_a_tag_reaches_the_output_unchanged(self):
@@ -188,6 +195,28 @@ class TestDownstreamDestination(LayerCacheTestBase):
         dest_spec, _, _ = self._destination(
             'foo', 'sha256:' + 'a' * 64)
         self.assertEqual('', dest_spec.path.strip('/'))
+
+    def test_a_downstream_prefix_reaches_the_repository_name(self):
+        """`--downstream ghcr.io/myorg` is the documented form,
+        and it means the images go under `myorg`. Taking the raw
+        value as a host dropped the prefix and wrote to
+        `ghcr.io/kolla/nova-api`, which is a different repository
+        and a different auth scope."""
+        dest_spec, image, reference = self._destination(
+            'kolla/nova-api', '2024.1',
+            downstream='ghcr.io/myorg')
+        self.assertEqual('ghcr.io', dest_spec.host)
+        self.assertEqual('', dest_spec.path.strip('/'))
+        self.assertEqual('myorg/kolla/nova-api', image)
+        self.assertEqual('2024.1', reference)
+
+    def test_a_bare_downstream_adds_no_prefix(self):
+        dest_spec, image, _ = self._destination(
+            'kolla/nova-api', '2024.1',
+            downstream='registry.example.com:5000')
+        self.assertEqual(
+            'registry.example.com:5000', dest_spec.host)
+        self.assertEqual('kolla/nova-api', image)
 
 
 class TestPushSharesLayerCache(LayerCacheTestBase):

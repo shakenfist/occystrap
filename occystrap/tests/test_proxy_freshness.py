@@ -9,25 +9,17 @@ import httpx
 from click.testing import CliRunner
 
 from occystrap import constants
-from occystrap.inputs import registry as input_registry
 from occystrap.main import cli
 from occystrap.proxy import ProxyRegistryHandler, _ProxyState
 from occystrap.proxy_freshness import (
     FreshnessChecker, UpstreamManifestProbe)
 from occystrap.tests.test_proxy import (
-    _no_proxy_session, _raw_request, _start_test_proxy)
+    _IMAGE_SPEC, _no_proxy_session, _raw_request, _start_test_proxy)
 from occystrap.util import APIException
 
 
 OLD = 'sha256:' + 'a' * 64
 NEW = 'sha256:' + 'b' * 64
-
-# The real Image class, captured at import. These tests patch
-# occystrap.proxy_freshness.input_registry.Image, which is an
-# attribute of the same module object this file imported, so inside a
-# patched test input_registry.Image is the mock -- and
-# mock.create_autospec() refuses to spec a mock.
-_IMAGE_SPEC = input_registry.Image
 
 
 class TestFreshnessChecker(unittest.TestCase):

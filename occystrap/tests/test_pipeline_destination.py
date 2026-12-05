@@ -115,6 +115,18 @@ class TestRegistryHostParsing(unittest.TestCase):
             'registry.example.com:5001',
             uri.parse_registry_host(spec))
 
+    def test_a_path_is_not_part_of_the_host(self):
+        """The path is the caller's to supply as arguments, so this
+        helper ignores it rather than folding any of it into the
+        host. A caller which holds a registry spec that may carry a
+        repository prefix -- the proxy's --downstream -- splits it
+        with uri.split_registry_spec() before it gets here, because
+        a prefix dropped at this point is a push to the wrong
+        repository and nothing says so."""
+        spec = uri.parse_uri('registry://ghcr.io/myorg')
+        self.assertEqual(
+            'ghcr.io', uri.parse_registry_host(spec))
+
     def test_a_non_registry_uri_is_refused(self):
         spec = uri.parse_uri('tar://out.tar')
         self.assertRaises(
