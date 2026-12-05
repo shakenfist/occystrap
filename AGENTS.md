@@ -224,7 +224,11 @@ changes, and a second copy here would be the one that went stale.
   (multiple manifest PUTs run in parallel, limited by a semaphore). Blob
   reference counting prevents shared blobs from being deleted while still
   in use. `LayerCache` is internally thread-safe. To add new proxy features,
-  ensure shared state mutations are under `state.lock`
+  ensure shared state mutations are under `state.lock`. The push path
+  trusts what a pushing client's config blob claims, including the
+  DiffIDs that key the shared layer cache, so do not add anything which
+  assumes a push has been verified; see
+  [docs/internals.md](docs/internals.md) for the trust model
 - **Pull-through proxy**: When `--upstream` is set, the proxy also handles
   GET requests. `_handle_pull_manifest` and `_handle_head_manifest` share
   `_fresh_downstream_response()` in `proxy_freshness.py`, which a new read

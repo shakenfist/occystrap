@@ -393,6 +393,47 @@ short body on a closed connection -- how a truncated transfer is
 signalled. For the same reason the blob GET and HEAD handlers answer
 a 404 only while the response has not started yet.
 
+**Trust model: who may push through the proxy:**
+
+`occystrap proxy` can serve two populations at once -- clients which
+push images through it to be filtered, and, with `--upstream`, clients
+which pull through it from an upstream registry. Both share one layer
+cache and one `filters_hash`, and that sharing is deliberate: it is
+what lets a pull-through reuse a layer a push already filtered.
+
+The cache is keyed on `diff_id`, the digest of a layer's *uncompressed*
+bytes. On the push path that value is read from the config blob the
+pushing client supplied, and it is not verified against the layer bytes
+which arrived -- hashing every decompressed layer again on a hot path
+is real work, and the proxy exists to filter images for an operator who
+already controls what is pushed to it. **A client allowed to push
+through the proxy is therefore trusted as far as the operator who
+started it is.**
+
+Two things follow from that, and both are the cache working as designed
+with a key nobody checked:
+
+- A push which claims a `diff_id` it does not have installs that
+  association in the shared cache. A later pull-through whose upstream
+  image genuinely has that `diff_id` takes the cache hit and writes the
+  pusher's blob digest into the manifest it pushes downstream, without
+  ever fetching the real layer from upstream.
+- On a cache hit the layer is not uploaded and the recorded digest goes
+  into the manifest, so a pusher can assemble a manifest referencing
+  content it never supplied.
+
+So, operationally: do not expose a proxy's push endpoints to clients
+you would not trust with its downstream credentials, and do not mix a
+push population and a pull-through population on one proxy unless both
+are trusted equally. Separating them costs two proxies and the layer
+cache sharing between them, which is the only thing that sharing buys.
+
+Verifying the claimed `diff_id` against the bytes received -- hashing
+the decompressed layer on the push path and rejecting a mismatch --
+would remove the assumption rather than document it. That is the change
+to make if mixed populations are ever wanted; the position recorded
+here is the one the code implements today.
+
 **Request path validation:**
 
 Which request paths the proxy will act on at all is decided in one
@@ -668,7 +709,10 @@ so the entire filter chain respects the final output's ordering needs.
 ## Cross-Invocation Layer Cache
 
 The `layer_cache.py` module provides a persistent cache that maps input layer
-DiffIDs to their compressed output digests. When pushing multiple images that
+DiffIDs to their compressed output digests. Under `occystrap proxy` a
+DiffID is whatever the pushing client's config blob claimed, which is
+why that command assumes its pushing clients are trusted: see *Trust
+model* under the proxy above. When pushing multiple images that
 share base layers (common in CI), the cache allows subsequent invocations to
 skip layers entirely -- no fetch, no filter, no compress, no upload.
 
