@@ -21,6 +21,7 @@
 # Docker Registry HTTP API V2:
 # https://distribution.github.io/distribution/spec/api/
 
+import contextlib
 import hashlib
 import http.server
 import io
@@ -206,6 +207,37 @@ class _ProxyState:
     def upstream_probe(self, probe):
         with self._upstream_probe_lock:
             self._upstream_probe = probe
+
+    @contextlib.contextmanager
+    def processing(self):
+        """Account for one image being processed, and hold a
+        concurrency slot for it.
+
+        The count is taken before the wait for a slot, so a thread
+        queued behind --concurrency is already in flight as far as
+        shutdown is concerned. run_proxy() drains on this count:
+        a thread which took its slot after the count had reached
+        zero would be killed mid-push by daemon_threads, losing
+        its layer cache records and leaving its statistics out of
+        the shutdown summary -- which is the only place the proxy
+        reports them.
+
+        The push path and the pull path both call this, so the
+        order is written once rather than being got right at each
+        call site. It was not: the pull path acquired first and
+        counted afterwards, which is GitHub issue #225.
+        """
+        with self.lock:
+            self.active_processing += 1
+        try:
+            self.processing_semaphore.acquire()
+            try:
+                yield
+            finally:
+                self.processing_semaphore.release()
+        finally:
+            with self.lock:
+                self.active_processing -= 1
 
 
 class _ProxyInput(ImageInput):
@@ -756,17 +788,17 @@ class ProxyRegistryHandler(
                 for k, v in self.state.blobs.items()
                 if k in referenced_blobs
             }
-            self.state.active_processing += 1
 
-        # Acquire semaphore (blocks if too many
-        # images are processing concurrently)
-        self.state.processing_semaphore.acquire()
-
+        # Blobs are intentionally retained for the session (see
+        # _ProxyState.blobs) so concurrent pushes sharing a layer
+        # can still find it; they are unlinked when the proxy shuts
+        # down, so the snapshot stays valid without refcounting.
         success = False
         try:
-            self._process_image(
-                repo_name, tag, data,
-                blobs_snapshot)
+            with self.state.processing():
+                self._process_image(
+                    repo_name, tag, data,
+                    blobs_snapshot)
             success = True
 
         except Exception as e:
@@ -776,16 +808,6 @@ class ProxyRegistryHandler(
             LOG.error(
                 'Failed to process %s:%s: %s',
                 repo_name, tag, e)
-
-        finally:
-            self.state.processing_semaphore.release()
-
-            # Blobs are intentionally retained for the session (see
-            # _ProxyState.blobs) so concurrent pushes sharing a
-            # layer can still find it; they are unlinked when the
-            # proxy shuts down.
-            with self.state.lock:
-                self.state.active_processing -= 1
 
         # Send HTTP response after cleanup so state
         # is consistent when the client receives it.

@@ -495,24 +495,21 @@ class FreshCacheReadMixin:
                 return None, 'miss'
 
             # Fetch from upstream, filter, push
-            # downstream.
-            self.state.processing_semaphore.acquire()
-            with self.state.lock:
-                self.state.active_processing += 1
+            # downstream. _ProxyState.processing()
+            # counts this request as in flight before
+            # it waits for a concurrency slot, so a
+            # shutdown drains it rather than killing
+            # it mid-push.
             try:
-                self._pull_and_process(
-                    repo_name, tag)
+                with self.state.processing():
+                    self._pull_and_process(
+                        repo_name, tag)
             except Exception as e:
                 LOG.error(
                     'Pull-through failed for'
                     ' %s:%s: %s',
                     repo_name, tag, e)
                 return None, 'failed'
-            finally:
-                self.state.processing_semaphore \
-                    .release()
-                with self.state.lock:
-                    self.state.active_processing -= 1
 
         # Now read back from downstream. Nothing needs
         # invalidating first: _probe_downstream()
