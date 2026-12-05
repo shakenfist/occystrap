@@ -188,6 +188,14 @@ changes, and a second copy here would be the one that went stale.
   This strips `\r`/`\n` from header values to prevent HTTP response splitting.
   Additionally, wrap user-controlled values in `sanitize_header_value()`
   at each call site so CodeQL sees the sanitization on the data flow path.
+  A route which takes a repository name or a reference from the request
+  path must extract them with `V2PathMixin._parse_v2_path()`
+  (`occystrap/proxy_paths.py`) and answer the `(None, None)` rejection
+  itself, before making any downstream or upstream request: every
+  handler interpolates both halves into a URL the proxy then requests
+  with its own credentials. See
+  [docs/internals.md](docs/internals.md) for the grammar and the status
+  code each handler answers with.
 - **Construct file paths from user input**: Use `safe_path_join()` from
   `util.py` instead of bare `os.path.join()` when any path component comes
   from external data (image names, tags, digests, layer paths). This
@@ -219,11 +227,11 @@ changes, and a second copy here would be the one that went stale.
   ensure shared state mutations are under `state.lock`
 - **Pull-through proxy**: When `--upstream` is set, the proxy also handles
   GET requests. `_handle_pull_manifest` and `_handle_head_manifest` share
-  `_fresh_downstream_response()` in `proxy_freshness.py`, which serves a
-  downstream cache hit only while the upstream digest recorded when it was
-  cached still matches upstream's answer, and otherwise re-fetches -- so a
-  HEAD can trigger a pull too. `_handle_pull_blob` proxies blob GETs from
-  downstream. Per-image locks (`pull_locks`) prevent duplicate upstream
+  `_fresh_downstream_response()` in `proxy_freshness.py`, which a new read
+  path must use rather than serving a downstream hit directly -- so a HEAD
+  can trigger a pull too. Which two digests it compares, and why, is in
+  [docs/internals.md](docs/internals.md). `_handle_pull_blob` proxies blob
+  GETs from downstream. Per-image locks (`pull_locks`) prevent duplicate upstream
   fetches. `_build_output_pipeline()` and `_run_pipeline()` are shared
   between push and pull paths. Cached `input_registry.Image` instances
   in `state.downstream_images` provide authenticated downstream reads

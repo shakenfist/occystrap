@@ -190,9 +190,12 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
   `__` or runs of `-`, a whole name of at most 255 characters, and a
   reference which is a tag of at most 128 characters or a digest, the
   whole reference being bounded at 256 characters. A
-  path which does not is rejected with a 400 on the push path and a
-  404 on the pull path, before anything is sent to the downstream or
-  upstream registry
+  path which does not is rejected before anything is sent to the
+  downstream or upstream registry: with a 400 from the manifest `PUT`,
+  which is where a push is refused, and a 404 from the manifest and
+  blob `GET` and `HEAD` handlers. The blob upload handlers do not
+  parse the repository name, so a push is accepted with a 202 and
+  refused at its manifest
 - On the push path, manifest lists (multi-arch) are rejected with a 400
   (single-platform only). The pull path (`--upstream`) has no such check:
   it silently resolves a manifest list to the single platform matching
@@ -223,7 +226,10 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
     served from the cache without contacting upstream. The default of
     `0` therefore adds an upstream round trip to every cached pull: a
     small non-zero value such as `60` is worth setting for a
-    latency-sensitive workload
+    latency-sensitive workload. The interval is consulted only once a
+    freshness record exists, so it does not apply to the first request
+    for a `repo:tag` after the proxy starts: that one re-fetches the
+    image whatever the interval is set to
   - A manifest requested by digest rather than by tag
     (`/v2/{name}/manifests/sha256:...`) is never checked, because a
     digest names immutable content: if downstream holds it, it is
@@ -235,7 +241,11 @@ The proxy also respects global options `--layer-cache`, `--temp-dir`,
   - Freshness state is held in memory only, so after a proxy restart
     each `repo:tag` is fetched from upstream once more on its first
     request, even though downstream holds it. This is deliberate:
-    the alternative is serving content whose freshness is unknown
+    the alternative is serving content whose freshness is unknown.
+    That first fetch failing is a hard error rather than a fallback to
+    the cache -- 502 for a `GET`, 404 for a `HEAD` -- so an upstream
+    outage which spans a restart does deny content the downstream
+    registry is still holding
   - If a registry does not send a `Docker-Content-Digest` header,
     freshness cannot be verified, so tags from it are re-fetched.
     `--upstream-check-interval` rate-limits those re-fetches like any
