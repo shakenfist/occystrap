@@ -10,5 +10,5 @@
 # pull request description why the file should grow rather than split.
 # Comments here are not preserved when the tool rewrites this file.
 
-1542 occystrap/proxy.py
-2087 occystrap/tests/test_proxy.py
+1538 occystrap/proxy.py
+2108 occystrap/tests/test_proxy.py

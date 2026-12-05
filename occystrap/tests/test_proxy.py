@@ -5,6 +5,7 @@ import hashlib
 import http.server
 import json
 import os
+import socket
 import threading
 import tempfile
 import unittest
@@ -71,6 +72,32 @@ def _pipeline_output(mock_builder_cls):
     output.requires_ordered_layers = True
     output.fetch_callback = mock.MagicMock(return_value=True)
     return builder, output
+
+
+def _raw_request(addr, method, path):
+    """Send one request on a socket of our own and return
+    (headers, body) as the proxy actually wrote them.
+
+    A client discards whatever a HEAD answers with, so nothing
+    asserted on a response object can tell a HEAD which sent a body
+    from one which did not -- and a stray body is read as the start
+    of the next response on a kept-alive connection.
+    """
+    request = (
+        '%s %s HTTP/1.1\r\n'
+        'Host: %s:%d\r\n'
+        'Connection: close\r\n\r\n'
+        % ((method, path) + addr)).encode()
+    chunks = []
+    with socket.create_connection(addr, timeout=60) as sock:
+        sock.sendall(request)
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    head, _, body = b''.join(chunks).partition(b'\r\n\r\n')
+    return head, body
 
 
 def _registry_image():
@@ -604,6 +631,15 @@ class TestProxyPostPushVerification(unittest.TestCase):
         self.assertEqual(
             r.headers.get('Content-Length'),
             str(len(manifest_bytes)))
+
+        # The length of a body it does not send: one responder
+        # serves this and the GET, and the body write is the only
+        # difference between them.
+        head, body = _raw_request(
+            ('127.0.0.1', self.port), 'HEAD',
+            '/v2/test/img/manifests/latest')
+        self.assertIn(b' 200 ', head.split(b'\r\n')[0])
+        self.assertEqual(b'', body)
 
     def test_get_manifest_by_tag_after_push(self):
         manifest_bytes, _ = self._push_image(

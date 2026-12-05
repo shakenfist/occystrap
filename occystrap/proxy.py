@@ -1092,6 +1092,39 @@ class ProxyRegistryHandler(
         finally:
             resp.close()
 
+    def _serve_session_manifest(self, repo_name, tag,
+                                with_body):
+        """Answer a manifest request from this session's cache.
+
+        What that cache is for, and why it is consulted only in
+        push-only mode, is on _ProxyState.served_manifests.
+
+        One responder for both methods: the GET and HEAD handlers
+        each carried a copy, differing only in the body write that
+        HEAD correctly omits -- the one difference between them
+        that must not be got wrong. Answers 404 when the session
+        holds nothing for the tag.
+        """
+        with self.state.lock:
+            rec = self.state.served_manifests.get(
+                (repo_name, tag))
+        if not rec:
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        self.send_response(200)
+        self.send_header(
+            'Content-Type',
+            sanitize_header_value(rec['content_type']))
+        self.send_header(
+            'Docker-Content-Digest', rec['digest'])
+        self.send_header(
+            'Content-Length', str(len(rec['data'])))
+        self.end_headers()
+        if with_body:
+            self.wfile.write(rec['data'])
+
     def _handle_pull_manifest(self, path):
         """Handle GET /v2/{name}/manifests/{ref} for
         pull-through.
@@ -1113,29 +1146,10 @@ class ProxyRegistryHandler(
             return
 
         # Push-only mode: answer post-push verification from the
-        # session cache, otherwise 404. With pull-through we never
-        # consult the cache (it holds the unfiltered pushed bytes).
+        # session cache, otherwise 404.
         if not self.state.upstream_uri:
-            with self.state.lock:
-                rec = self.state.served_manifests.get(
-                    (repo_name, tag))
-            if rec:
-                self.send_response(200)
-                self.send_header(
-                    'Content-Type',
-                    sanitize_header_value(
-                        rec['content_type']))
-                self.send_header(
-                    'Docker-Content-Digest',
-                    rec['digest'])
-                self.send_header(
-                    'Content-Length',
-                    str(len(rec['data'])))
-                self.end_headers()
-                self.wfile.write(rec['data'])
-                return
-            self.send_response(404)
-            self.end_headers()
+            self._serve_session_manifest(
+                repo_name, tag, with_body=True)
             return
 
         try:
@@ -1248,28 +1262,10 @@ class ProxyRegistryHandler(
             return
 
         # Push-only mode: answer post-push verification from the
-        # session cache, otherwise 404. With pull-through we never
-        # consult the cache (it holds the unfiltered pushed bytes).
+        # session cache, otherwise 404.
         if not self.state.upstream_uri:
-            with self.state.lock:
-                rec = self.state.served_manifests.get(
-                    (repo_name, tag))
-            if rec:
-                self.send_response(200)
-                self.send_header(
-                    'Content-Type',
-                    sanitize_header_value(
-                        rec['content_type']))
-                self.send_header(
-                    'Docker-Content-Digest',
-                    rec['digest'])
-                self.send_header(
-                    'Content-Length',
-                    str(len(rec['data'])))
-                self.end_headers()
-                return
-            self.send_response(404)
-            self.end_headers()
+            self._serve_session_manifest(
+                repo_name, tag, with_body=False)
             return
 
         try:

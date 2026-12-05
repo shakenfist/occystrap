@@ -1,6 +1,5 @@
 """Tests for upstream freshness checking in the proxy."""
 
-import socket
 import threading
 import time
 import unittest
@@ -16,7 +15,7 @@ from occystrap.proxy import ProxyRegistryHandler, _ProxyState
 from occystrap.proxy_freshness import (
     FreshnessChecker, UpstreamManifestProbe)
 from occystrap.tests.test_proxy import (
-    _no_proxy_session, _start_test_proxy)
+    _no_proxy_session, _raw_request, _start_test_proxy)
 from occystrap.util import APIException
 
 
@@ -350,29 +349,9 @@ class _FreshnessProxyFixture:
             raise APIException('not found', method, url, 404, '', {})
         return _downstream_resp(self.held['digest'])
 
-    def _raw_bytes(self, method, reference='latest'):
-        """Every byte the proxy answers one request with.
-
-        A client discards whatever a HEAD answers with, so nothing
-        asserted on a response object can tell a HEAD which sent a
-        body from one which did not. Reading the socket can.
-        """
-        request = (
-            '%s /v2/myimage/manifests/%s HTTP/1.1\r\n'
-            'Host: %s:%d\r\n'
-            'Connection: close\r\n\r\n'
-            % ((method, reference) + self.addr)).encode()
-        chunks = []
-        with socket.create_connection(
-                self.addr, timeout=60) as sock:
-            sock.sendall(request)
-            while True:
-                chunk = sock.recv(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-        head, _, body = b''.join(chunks).partition(b'\r\n\r\n')
-        return head, body
+    def _raw_bytes(self, method):
+        return _raw_request(
+            self.addr, method, '/v2/myimage/manifests/latest')
 
     def _counters(self):
         return {
