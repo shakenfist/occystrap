@@ -66,13 +66,15 @@ clearing a failure: run it later and it silently accepts whatever has
 grown since, which is the drift the tool exists to stop.
 
 The same script has a second half, over line-comment blocks: a run of
-15 or more consecutive full-line comments (`#`, `//`, `;` and so on, in
+more than 15 consecutive full-line comments (`#` and `//`, in
 `.py`, `.sh`, `.bash`, `.yaml`, `.yml`, `.toml`, `.cfg` and the C, JS, Go
 and Rust family; blank lines do not end a run, any other line does).
 Each file's entry in `tools/comment-block-baseline` carries two numbers,
 the total lines in oversize blocks and the longest block, and the
 check fails when either grows. `tools/comment-block-exclude` lists
-paths to skip. Docstrings and `/* */` comments are not measured.
+paths to skip; it applies to the comment pass alone, so a generated
+tree needs a pattern in both exclude files. Docstrings, `/* */`
+comments and `;` comments in `.cfg` are not measured.
 
 That half is not adopted in this repository yet: while
 `tools/comment-block-baseline` is absent the script prints a note with

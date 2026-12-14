@@ -142,16 +142,17 @@ jobs:
   # Fails when a source file already over 1,500 lines grows past its
   # entry in tools/source-size-baseline, or when a new file crosses
   # that line with no entry, or, once tools/comment-block-baseline
-  # exists, when a comment block over 15 lines grows. The pre-commit hook runs the same script,
-  # but this repository's CI runs tox and skillsaw rather than
-  # `pre-commit run --all-files`, so without this job the ratchet would
-  # gate only commits made by somebody who has hooks installed, and a
-  # branch pushed with --no-verify would never be measured.
+  # exists, when a comment block over 15 lines grows. The pre-commit
+  # hook runs the same script, but this repository's CI runs tox and
+  # skillsaw rather than `pre-commit run --all-files`, so without this
+  # job the ratchet would gate only commits made by somebody who has
+  # hooks installed, and a branch pushed with --no-verify would never be
+  # measured.
   #
   # It does not consume check_paths, for the same reason the hook is
   # always_run: a source file anywhere, either baseline or either
-  # exclude file can change the verdict, and the job takes seconds. A static
-  # runner is enough -- the script is stdlib-only Python over
+  # exclude file can change the verdict, and the job takes seconds. A
+  # static runner is enough -- the script is stdlib-only Python over
   # `git ls-files`, and installs nothing.
   source-size-ratchet:
     name: "Source size ratchet"
