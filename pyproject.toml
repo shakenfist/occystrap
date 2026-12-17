@@ -41,6 +41,7 @@ dependencies = [
 [project.urls]
 "Homepage" = "https://github.com/shakenfist/occystrap"
 "Bug Tracker" = "https://github.com/shakenfist/occystrap/issues"
+"Commercial support" = "https://mach33labs.com/work-with-us/"
 
 [project.scripts]
 occystrap = "occystrap.main:cli"
