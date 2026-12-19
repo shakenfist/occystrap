@@ -11,6 +11,7 @@
 # test-drift-fix.yml does.
 .github/workflows/codeql-analysis.yml
 .github/workflows/mermaid-lint.yml
+.github/workflows/pr-fix-tests.yml
 .github/workflows/pr-re-review.yml
 .github/workflows/pr-retest.yml
 tools/mermaid-lint.sh
