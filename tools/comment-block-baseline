@@ -11,7 +11,6 @@
 # request description why it should stay that long.
 # Comments here are not preserved when the tool rewrites this file.
 
-38 20 .github/workflows/codeql-analysis.yml
 61 24 .github/workflows/functional-tests.yml
 44 23 .github/workflows/mermaid-lint.yml
 110 54 .github/workflows/pr-re-review.yml

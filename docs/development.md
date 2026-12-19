@@ -83,8 +83,8 @@ pull request description. The baseline is a starting point rather than
 an endorsement of every long comment in it. Shrinking a block needs no
 edit: `--update` lowers entries. `python3 -I tools/source-size-ratchet.py
 --report` lists the oversize blocks. Like the length half, `--init` is
-for adoption only. There is no `tools/comment-block-exclude` yet, as
-nothing generated or vendored carries a long comment block.
+for adoption only. `tools/comment-block-exclude` holds the
+byte-identical copies of shakenfist/development templates, whose comments can only change in the template.
 
 The hook gates commits made by somebody who has pre-commit installed.
 The `Source size ratchet` job in `python-unit-tests.yml` is what gates
