@@ -12,9 +12,6 @@
 # Comments here are not preserved when the tool rewrites this file.
 
 61 24 .github/workflows/functional-tests.yml
-44 23 .github/workflows/mermaid-lint.yml
-110 54 .github/workflows/pr-re-review.yml
-18 18 .github/workflows/pr-retest.yml
 56 20 .github/workflows/python-unit-tests.yml
 25 25 .github/workflows/release.yml
 22 22 .github/workflows/supply-chain.yml
@@ -26,5 +23,4 @@
 38 22 occystrap/proxy.py
 16 16 occystrap/tarformat.py
 31 31 tools/gitleaks-scan.sh
-234 50 tools/mermaid-lint.sh
 18 18 tools/push-pull-through-tags.sh

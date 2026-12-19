@@ -1,12 +1,17 @@
 # Tracked source whose comment blocks the comment pass of
 # tools/source-size-ratchet.py does not measure. One fnmatch glob per
-# line, anchored at the repository root, in the format of
-# tools/source-size-exclude; each group says why.
+# line, anchored at the repository root, as described under "What is
+# not counted" in tools/source-size-ratchet.py; each group says why.
 
 # Byte-identical copies of shakenfist/development templates. Their
 # comments are measured by development's own ratchet and can only be
 # changed there and re-synced, so an entry here would fail every
 # re-sync that lengthens one. A copy edited away from its template
-# is this repository's own again and belongs in the baseline.
+# is this repository's own again and belongs in the baseline, as
+# test-drift-fix.yml does.
 .github/workflows/codeql-analysis.yml
+.github/workflows/mermaid-lint.yml
+.github/workflows/pr-re-review.yml
+.github/workflows/pr-retest.yml
+tools/mermaid-lint.sh
 tools/source-size-ratchet.py
