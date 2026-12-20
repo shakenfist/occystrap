@@ -1,0 +1,26 @@
+# Source files with a comment block over 15 lines, one
+# "<total> <longest> <path>" per line, sorted by path: the total length of
+# the file's oversize blocks and the length of its longest. Written by
+# tools/source-size-ratchet.py, which fails when such a file is missing from
+# this list or either of its numbers is above its entry here.
+#
+# Shrinking needs no edit by hand: `tools/source-size-ratchet.py --update`
+# lowers numbers and drops files with no oversize block left, and never
+# raises one. Raising a number or adding a file is a deliberate hand edit:
+# make it in the pull request that grows the block, and say in the pull
+# request description why it should stay that long.
+# Comments here are not preserved when the tool rewrites this file.
+
+61 24 .github/workflows/functional-tests.yml
+56 20 .github/workflows/python-unit-tests.yml
+25 25 .github/workflows/release.yml
+22 22 .github/workflows/supply-chain.yml
+41 41 .github/workflows/test-drift-fix.yml
+17 17 occystrap/constants.py
+60 60 occystrap/inputs/docker.py
+28 28 occystrap/inputs/dockerpush.py
+19 19 occystrap/outputs/docker.py
+38 22 occystrap/proxy.py
+16 16 occystrap/tarformat.py
+31 31 tools/gitleaks-scan.sh
+18 18 tools/push-pull-through-tags.sh

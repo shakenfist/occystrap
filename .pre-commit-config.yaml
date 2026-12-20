@@ -27,10 +27,10 @@ repos:
       # The source size ratchet, from shakenfist/development's
       # templates/source-size-ratchet/. Fails when a file already over
       # 1,500 lines grows past its entry in tools/source-size-baseline,
-      # or when a new file crosses that line with no entry; once
-      # tools/comment-block-baseline exists, the same for comment
-      # blocks over 15 lines. First in this list because it takes well
-      # under a second, where the tox hooks below build environments.
+      # or when a new file crosses that line with no entry; the same for
+      # comment blocks over 15 lines, against tools/comment-block-baseline.
+      # First in this list because it takes well under a second, where
+      # the tox hooks below build environments.
       - id: source-size-ratchet
         name: source size ratchet
         # python3 rather than relying on the copy's executable bit,
