@@ -7,12 +7,9 @@
 # comments are measured by development's own ratchet and can only be
 # changed there and re-synced, so an entry here would fail every
 # re-sync that lengthens one. A copy edited away from its template
-# is this repository's own again and belongs in the baseline, as
-# test-drift-fix.yml does.
+# is this repository's own again and belongs in the baseline.
 .github/workflows/codeql-analysis.yml
 .github/workflows/mermaid-lint.yml
-.github/workflows/pr-fix-tests.yml
 .github/workflows/pr-re-review.yml
-.github/workflows/pr-retest.yml
 tools/mermaid-lint.sh
 tools/source-size-ratchet.py

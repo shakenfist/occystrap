@@ -293,13 +293,10 @@ is where a fix to any of this belongs -- a per-project copy is a copy
 that drifts, and every one of them here has been deleted once it had no
 caller left.
 
-The bot-triggered workflows in `.github/workflows/` are copies of
-`shakenfist/development`'s templates, so fix them there and re-copy
-rather than editing them here. Which file came from which template and
-at which commit is recorded in
-[docs/development.md](docs/development.md#workflows-taken-from-the-fleet-templates),
-including the one copy that is deliberately not byte-identical:
+The bot-triggered workflow in `.github/workflows/` is a copy of
+`shakenfist/development`'s template, so fix it there and re-copy rather
+than editing it here. Which file came from which template and at which
+commit is recorded in
+[docs/development.md](docs/development.md#workflows-taken-from-the-fleet-templates):
 
-- `pr-retest.yml` - Re-run tests via `@shakenfist-bot please retest`
-- `pr-fix-tests.yml` - Fix unit test failures via `@shakenfist-bot please attempt to fix`
 - `pr-re-review.yml` - Re-review PR via `@shakenfist-bot please re-review`

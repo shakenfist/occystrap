@@ -19,9 +19,8 @@
 name: Functional tests
 
 on:
-  # Path filters do not apply to workflow_dispatch, which is how
-  # pr-retest.yml re-runs this lane, so a docs-only pull request can
-  # still be tested by hand when someone wants to.
+  # Path filters do not apply to workflow_dispatch, so a docs-only pull
+  # request can still be tested by hand when someone wants to.
   workflow_dispatch:
   # The merge queue is disabled while occystrap#169 is open (its queue
   # never built a merge group), so pull requests merge to develop
