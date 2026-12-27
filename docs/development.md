@@ -193,17 +193,18 @@ lane is deliberately not filtered.
 
 Every lane that runs on a pull request checks out the pull request's own
 tree and runs scripts from it, so a pull request can change what CI
-executes -- `tools/gitleaks-scan.sh` and `tools/mermaid-lint.sh` as much
-as the test suite. That is contained by the runner rather than by the
-workflow: the `vm` label means an ephemeral virtual machine which is
-discarded after the job, and the `debian-13-docker` image the mermaid
-lane needs has its docker daemon inside that VM. Fork pull requests
-additionally need a maintainer to approve the run before any of it
-starts, which is a repository setting rather than something these files
-can assert. The mermaid lane also refuses a fork's pull request outright,
-as defence in depth, because its script runs on the VM outside the
-container it starts. A lane which needed more than that would have to run from
-the base branch's copy of the script instead.
+executes -- `tools/gitleaks-scan.sh` as much as the test suite. That is
+contained by the runner rather than by the workflow: the `vm` label means
+an ephemeral virtual machine which is discarded after the job, and the
+`debian-13-docker` image the mermaid lane needs has its docker daemon
+inside that VM. Fork pull requests additionally need a maintainer to
+approve the run before any of it starts, which is a repository setting
+rather than something these files can assert. The mermaid lane also
+refuses a fork's pull request outright, as defence in depth: its checker
+comes from `shakenfist/actions` and runs on the VM outside the container
+it starts, and a fork can edit the workflow which calls it. A lane which
+needed more than that would have to run from the base branch's copy
+instead.
 
 ## Supply chain checks
 
@@ -262,8 +263,11 @@ meaning.
 Mermaid fails at render time rather than at commit time, so a broken
 diagram commits cleanly and then shows an error box on the rendered
 page. The `Mermaid lint` workflow renders every tracked markdown file
-that contains a diagram and fails if any of them does not parse. To run
-it locally, with a docker daemon available:
+that contains a diagram and fails if any of them does not parse, using
+the shared `shakenfist/actions/mermaid-lint` action. To run the same
+checker locally you need a docker daemon and a clone of
+[shakenfist/actions](https://github.com/shakenfist/actions), either next
+to this repository or named by `SHAKENFIST_ACTIONS`:
 
 ```
 tools/mermaid-lint.sh              # every tracked markdown file
@@ -385,8 +389,8 @@ kept that way so that drift is a `diff` rather than a judgement:
 | This repository | Template | Taken at |
 |-----------------|----------|----------|
 | `.github/workflows/pr-re-review.yml` | `templates/ci-review-automation/pr-re-review.yml` | `3b5142c` |
-| `.github/workflows/mermaid-lint.yml` | `templates/mermaid-lint/mermaid-lint.yml` | `a0dcf84` |
-| `tools/mermaid-lint.sh` | `templates/mermaid-lint/mermaid-lint.sh` | `5279ac3` |
+| `.github/workflows/mermaid-lint.yml` | `templates/mermaid-lint/mermaid-lint.yml` | `4859ea9` |
+| `tools/mermaid-lint.sh` | `templates/mermaid-lint/mermaid-lint.sh` | `4859ea9` |
 | `tools/source-size-ratchet.py` | `templates/source-size-ratchet/source-size-ratchet.py` | `fdff717` |
 | `.github/workflows/codeql-analysis.yml` | `templates/codeql/codeql-analysis.yml` | `37bd666` |
 
