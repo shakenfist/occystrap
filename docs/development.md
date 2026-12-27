@@ -25,8 +25,9 @@ The hooks run:
 - `actionlint` - GitHub Actions workflow validation
 - `shellcheck` - Shell script linting
 - `source-size-ratchet` - Stops a source file that is already over
-  1,500 lines, or a run of comment lines over 15, from growing silently
-  (see below)
+  1,500 lines from growing more than 5% past its baseline entry, and a
+  run of comment lines over 15 from growing at all, without a reviewed
+  baseline edit (see below)
 - `check-log-levels` - Enforces max LOG.info() calls per file
 - `tox -eflake8` - Python code style checks
 - `tox -epy3` - Unit tests
@@ -40,20 +41,21 @@ pre-commit run --all-files
 ## Source size ratchet
 
 `tools/source-size-ratchet.py` lists every tracked source file longer
-than 1,500 lines in `tools/source-size-baseline`, with its current
-length, and fails when one of those files grows past its entry or when
-a new file crosses the threshold with no entry. It never asks for a
-file to be split: a listed file may stay exactly as long as it is for
-ever.
+than 1,500 lines in `tools/source-size-baseline`. An entry is a floor
+with 5% headroom (truncated) above it: growth inside that needs no edit
+and prints a note, while growth past it, or a new file crossing the
+threshold with no entry, fails. It never asks for a file to be split: a
+listed file may stay as long as it is for ever.
 
 The point is growth a review cannot see. A file that is too long rarely
 got there in one pull request; it grows a few dozen lines at a time,
 each change reasonable on its own, and no single diff is the one that
-made it large. The baseline turns that into a one-line diff a reviewer
-cannot scroll past.
+made it large. The baseline turns growth past the headroom into a
+one-line diff a reviewer cannot scroll past.
 
 So raising an entry is a deliberate hand edit, made in the pull request
-that grows the file, with the reason in the pull request description.
+that takes the file past its headroom, with the reason in the pull
+request description.
 Shrinking needs no edit by hand:
 
 ```
@@ -391,7 +393,7 @@ kept that way so that drift is a `diff` rather than a judgement:
 | `.github/workflows/pr-re-review.yml` | `templates/ci-review-automation/pr-re-review.yml` | `3b5142c` |
 | `.github/workflows/mermaid-lint.yml` | `templates/mermaid-lint/mermaid-lint.yml` | `4859ea9` |
 | `tools/mermaid-lint.sh` | `templates/mermaid-lint/mermaid-lint.sh` | `4859ea9` |
-| `tools/source-size-ratchet.py` | `templates/source-size-ratchet/source-size-ratchet.py` | `fdff717` |
+| `tools/source-size-ratchet.py` | `templates/source-size-ratchet/source-size-ratchet.py` | `a75d760` |
 | `.github/workflows/codeql-analysis.yml` | `templates/codeql/codeql-analysis.yml` | `37bd666` |
 
 The same five paths are listed in `tools/comment-block-exclude`, so
