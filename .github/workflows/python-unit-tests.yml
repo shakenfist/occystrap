@@ -139,10 +139,10 @@ jobs:
         run: |
           tox -epy3
 
-  # Fails when a source file already over 1,500 lines grows past its
-  # entry in tools/source-size-baseline, or when a new file crosses
-  # that line with no entry, or when a comment block over 15 lines
-  # grows past its entry in tools/comment-block-baseline. The pre-commit
+  # Fails when a source file already over 1,500 lines grows more than
+  # 5% past its entry in tools/source-size-baseline, or a new file
+  # crosses that line with no entry, or comment blocks over 15 lines
+  # grow past their entry in tools/comment-block-baseline. The pre-commit
   # hook runs the same script, but this repository's CI runs tox and
   # skillsaw rather than `pre-commit run --all-files`, so without this
   # job the ratchet would gate only commits made by somebody who has
