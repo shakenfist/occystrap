@@ -483,6 +483,24 @@ would remove the assumption rather than document it. That is the change
 to make if mixed populations are ever wanted; the position recorded
 here is the one the code implements today.
 
+Nothing enforces that trust in the proxy itself. There is no
+authentication on any endpoint and no TLS on the listener: the whole
+access control is the `127.0.0.1:5050` default for `--listen`, which
+Docker trusts without certificate configuration. `--listen` takes any
+address `socket.bind()` will accept, and binding a routable one serves
+an unauthenticated registry that writes to the downstream registry with
+the operator's credentials. Nothing warns
+([occystrap#262](https://github.com/shakenfist/occystrap/issues/262)).
+Token authentication was ruled out when the proxy was designed, on the
+grounds that localhost binding was the deployment, and the answer to a
+wider one is still a reverse proxy in front rather than auth in here.
+
+Two capabilities are absent on purpose. The proxy implements no catalog
+or tag-listing endpoint, because `docker push` queries neither, and it
+has no resumability: if it dies mid-image the push is re-run, and
+`kolla-build` can be configured to retry. Neither is a gap to be
+filled by anyone who has not first found a client that needs it.
+
 **Request path validation:**
 
 Which request paths the proxy will act on at all is decided in one
