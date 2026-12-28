@@ -27,6 +27,7 @@ from click.testing import CliRunner
 
 from occystrap import constants
 from occystrap.main import cli
+from occystrap_ci.pull_through_tags import PULL_THROUGH_TAGS
 
 
 logging.basicConfig(
@@ -34,30 +35,13 @@ logging.basicConfig(
 LOG = logging.getLogger()
 
 
-# One tag per test. The tests run concurrently against one shared downstream
-# registry, so two tests using the same repo:tag would see each other's cached
-# copies and their cache assertions would be racy. This tuple mirrors the tag
-# list in tools/push-pull-through-tags.sh and the two must agree.
-PULL_THROUGH_TAGS = (
-    'pt-serves', 'pt-populates', 'pt-filter', 'pt-blob', 'pt-cachehit')
-
 # The tests pull these rather than their own string literals, so that a test
-# can only use a tag this tuple names -- and therefore one the script pushes.
-# A literal in a test body would match the mirror check while naming a tag
-# that was never pushed; a name that is not here is a NameError.
+# can only use a tag the shared tuple names -- and therefore one the push
+# script pushes. A literal in a test body would match the mirror check in
+# tests/tools/ while naming a tag that was never pushed; a name that is not
+# here is a NameError.
 (TAG_SERVES, TAG_POPULATES, TAG_FILTER,
  TAG_BLOB, TAG_CACHEHIT) = PULL_THROUGH_TAGS
-
-# The script which pushes those tags, and the loop in it which names
-# them. TagListTestCase below is what makes the mirror an assertion
-# instead of a comment: a tag this module names and the script does
-# not is not a clean missing fixture, it is a pull which falls through
-# to upstream, 404s, and looks like a proxy bug.
-TAG_SCRIPT = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    '..', '..', '..', 'tools', 'push-pull-through-tags.sh')
-SCRIPT_TAG_RE = re.compile(
-    r'^for tag in (.+); do$', re.MULTILINE)
 
 # The registries CI starts. The overrides exist so the suite can be run
 # against registries on other ports, on a machine where these are taken.
@@ -294,31 +278,6 @@ def _stop_proxy(proxy):
     raise ProxyHarnessError(
         'Proxy printed no shutdown summary. Output:\n%s'
         % proxy.output())
-
-
-class TagListTestCase(testtools.TestCase):
-    """Check the two copies of the per-test tag list agree."""
-
-    def test_script_pushes_exactly_the_tags_the_tests_use(self):
-        """The script's tag loop matches PULL_THROUGH_TAGS.
-
-        Needs neither Docker nor a registry, so it runs wherever this
-        module is collected and fails before any test has to make
-        sense of a 404 from upstream.
-        """
-        with open(TAG_SCRIPT) as f:
-            loops = SCRIPT_TAG_RE.findall(f.read())
-
-        self.assertEqual(
-            1, len(loops),
-            'expected exactly one "for tag in ...; do" line in %s,'
-            ' found %d -- this check cannot read the tag list'
-            ' otherwise' % (TAG_SCRIPT, len(loops)))
-        self.assertEqual(
-            list(PULL_THROUGH_TAGS), loops[0].split(),
-            'the tag list in %s and PULL_THROUGH_TAGS here must'
-            ' agree: a test may only use a tag the script pushes'
-            % TAG_SCRIPT)
 
 
 class PullThroughTestCase(testtools.TestCase):
