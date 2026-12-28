@@ -31,7 +31,14 @@ env/
 
 # IDE
 .idea/
-.vscode/
+# .vscode/* rather than .vscode/, because git cannot re-include a file
+# whose parent directory is excluded, and the review tracking state
+# has to stay visible to git. Everything else weAudit writes there,
+# including the .weauditdaylog session log, stays ignored.
+.vscode/*
+!.vscode/*.weaudit
+!.vscode/*.weaudit-shas.json
+!.vscode/review-scope.toml
 *.swp
 *.swo
 

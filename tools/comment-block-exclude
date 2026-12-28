@@ -11,5 +11,8 @@
 .github/workflows/codeql-analysis.yml
 .github/workflows/mermaid-lint.yml
 .github/workflows/pr-re-review.yml
+.github/workflows/prune-reviews.yml
+tools/ci-prune-reviews.sh
 tools/mermaid-lint.sh
+tools/review-tracking.sh
 tools/source-size-ratchet.py

@@ -1,0 +1,108 @@
+# Which files are subject to whole-file review (see
+# shakenfist/development docs/code-review-tracking.md). Patterns are
+# fnmatch-style against repo-relative paths; '*' matches across
+# directory separators. An empty include list would mean all tracked
+# files; the extensions are enumerated instead, so that a file type
+# arriving here that nobody considered fails the
+# review-scope-completeness audit and somebody decides, rather than
+# joining the review queue silently.
+#
+# Python is the whole product: occystrap/ is the library and CLI, and
+# occystrap/tests/ and deploy/occystrap_ci/tests/ are what say it
+# works. The functional rig is in for the same reason as the unit
+# tests -- it is the only check that occystrap's output is a tarball
+# docker and podman will actually load, so a test that asserts the
+# wrong thing there is a correctness claim nothing else revisits.
+#
+# Shell is executable in the same sense. tools/ holds the pre-commit
+# hook entry points, the gitleaks and mermaid scanners, the benchmark
+# harness and the review-tracking wrappers; ci-prune-reviews.sh in
+# particular runs in CI against develop and commits back to it, so it
+# belongs with the workflows that invoke it.
+#
+# The YAML decides what runs and with what privilege. The workflows
+# under .github/workflows/ choose the runner, the token scopes and the
+# secrets -- release.yml publishes to PyPI and signs a tag, and
+# functional-tests.yml runs a docker daemon on a VM runner -- and
+# .pre-commit-config.yaml and .github/actionlint.yaml are what
+# constrain them. deploy/ansible/ci.yml builds the functional runner's
+# environment. A reviewer reading .github/ is the real boundary the
+# fork guards in those workflows lean on.
+#
+# The packaging and test configuration is the supply-chain surface:
+# pyproject.toml and MANIFEST.in decide what the sdist and wheel
+# contain, deploy/requirements.txt and deploy/test-requirements.txt
+# pin what the functional rig installs, tox.ini and deploy/tox.ini
+# name the environments CI runs, .stestr.conf decides which tests are
+# discovered at all, and renovate.json decides which dependency bumps
+# arrive unattended. The Dockerfile under deploy/ is the image the
+# whiteout and deletion-layer tests are built from, so what it
+# contains is the fixture.
+#
+# .shellcheckrc is in because every `disable=` line in it is a class of
+# finding this repository has agreed not to be told about, which is a
+# decision about the shell above and not a tool preference.
+#
+# .gitignore is in because what it hides is a security property: a
+# pattern that silently swallows a credentials file is invisible until
+# it is not. It is also what keeps the review marks themselves visible
+# to git, which the prune workflow depends on.
+#
+# Markdown is in. docs/ carries the reasoning the code cannot -- the
+# tarball format differences in docs/docker-tarball-formats.md are what
+# somebody reads before touching occystrap/tarformat.py -- and prose
+# drifts out of step with the code as quietly as code does, with no
+# compiler to notice. The skills under .claude/skills/ are in for a
+# sharper reason: they are instructions an agent follows when changing
+# this repository, so a wrong one is a defect that writes further
+# defects.
+include = [
+    '*.py',
+    '*.sh',
+    '*.md',
+    '*.yml',
+    '*.yaml',
+    '*.json',
+    '*.toml',
+    '*.txt',
+    '*.ini',
+    '*.conf',
+    '*.cfg',
+    '*.in',
+    '*.gitignore',
+    '*.shellcheckrc',
+    '*Dockerfile',
+    # Hand-written reasoning with no extension, so no pattern above
+    # matches it; the baseline it qualifies is excluded below.
+    'tools/comment-block-exclude',
+]
+
+# Named here rather than merely left out of include above, so that each
+# one is a recorded decision that something should not be reviewed
+# rather than a silence nobody chose.
+exclude = [
+    # Plan files are point-in-time records of intended work, not living
+    # documentation, and are reviewed in the pull request that adds
+    # them. index.md is out with them: it only lists those files and
+    # gains a row in the same pull request as each one.
+    'docs/plans/*',
+    # A snapshot of this repository's GitHub settings, written by
+    # export-repo-config.yml. It is a record of state configured in the
+    # GitHub UI, not an input to anything.
+    '.github/exported-config/*',
+    # tools/source-size-ratchet.py rewrites both baselines in full on
+    # every --update, so no review mark on one would survive, and the
+    # only hand edits they take -- raising an entry, or adding a line
+    # for a file that has just crossed the threshold -- are one-line
+    # diffs reviewed in the pull request that makes them, which is the
+    # whole mechanism. Left in scope they would sit in the review queue
+    # permanently stale. Neither has an extension, so no include
+    # pattern above matches them and they would otherwise be reported
+    # as orphans rather than as decisions.
+    'tools/source-size-baseline',
+    'tools/comment-block-baseline',
+    # Verbatim upstream licence text.
+    'LICENSE',
+    # A list of names, with no behaviour of its own.
+    'AUTHORS',
+]
