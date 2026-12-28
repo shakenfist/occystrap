@@ -56,7 +56,6 @@ resolver which runs *before* the pipeline is built, so `PipelineBuilder`
 knows nothing about it. Another registry's bulk scheme follows the same
 pattern rather than becoming an `ImageInput`.
 
-
 ## Build System
 
 The project uses `pyproject.toml` with `setuptools` and `setuptools_scm`
@@ -160,8 +159,6 @@ mismatch:
   a repository prefix, and there is deliberately no un-split attribute
   to reach for instead. Cached `input_registry.Image` instances
   in `state.downstream_images` provide authenticated downstream reads
-
-
 
 ### CliRunner and JSON Output
 

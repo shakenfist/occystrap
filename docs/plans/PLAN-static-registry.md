@@ -701,6 +701,8 @@ occystrap static-registry-mirror \
 
 **Phase 5**: Medium - Multi-arch handling.
 
+**Phase 6**: Low - Audit of the push path, using the shared push-audit block.
+
 **Total**: Moderately complex, building on existing occystrap patterns. The
 njs script is simple (~80 lines of JS); most complexity is in correct manifest
 and metadata handling.

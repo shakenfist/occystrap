@@ -159,7 +159,9 @@ downstream the pull-through tests point the proxy at.
 test to the upstream registry. Each such test needs its own tag, because
 the suite runs concurrently and two tests sharing a downstream `repo:tag`
 would see each other's cache state. Someone adding a pull-through test
-therefore adds a tag to the script, rather than reusing an existing one.
+therefore adds a tag in both `tools/push-pull-through-tags.sh` and
+`deploy/occystrap_ci/pull_through_tags.py`, rather than reusing an existing
+one; `tests/tools/test_pull_through_tags.py` asserts the two agree.
 
 The suite can be run on any machine with Docker, not just in CI:
 
@@ -235,9 +237,12 @@ points back at this section.
 
 Every lane that runs on a pull request checks out the pull request's own
 tree and runs scripts from it, so a pull request can change what CI
-executes -- `tools/gitleaks-scan.sh` as much as the test suite. That is
-contained by the runner rather than by the workflow: the `vm` label means
-an ephemeral virtual machine which is discarded after the job, and the
+executes -- `tools/gitleaks-scan.sh` as much as the test suite. For the
+`vm` lanes that is contained by the runner rather than by the workflow:
+the `vm` label means an ephemeral virtual machine which is discarded after
+the job. The two jobs on the persistent `[self-hosted, static]` pool,
+CodeQL's `analyze` and `source-size-ratchet`, have no such container, so
+their fork guard is what keeps a stranger's code off that pool. The
 `debian-13-docker` image the mermaid lane needs has its docker daemon
 inside that VM. For a fork's pull request the approval gate above
 stands in front of all of that. The mermaid lane also refuses a fork's
@@ -247,8 +252,9 @@ starts, and a fork can edit the workflow which calls it. A lane which
 needed more than that would have to run from the base branch's copy
 instead.
 
-What each job does with the checkout, job by job, is
-`.github/fork-exposure.json`. It is a declaration for a reader rather
+What each job reachable from a `pull_request` event does with the
+checkout, job by job, is `.github/fork-exposure.json`; the `merge_group`
+only aggregators `can-merge` and `can-merge-unit` are out of its scope. It is a declaration for a reader rather
 than a verdict: nothing checks an entry against its job, so a lane
 described wrongly and one described rightly look the same.
 

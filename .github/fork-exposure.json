@@ -5,7 +5,7 @@
   },
   "codeql-analysis.yml:analyze": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Checks out the merge ref and runs github/codeql-action's autobuild over it, which executes the branch's own build."
+    "reason": "Checks out the merge ref and runs github/codeql-action's autobuild over it, which executes the branch's own build. It runs on the persistent [self-hosted, static] pool, so the job's fork guard, which skips it for a fork's pull request, is the only containment."
   },
   "functional-tests.yml:check_paths": {
     "exposure": "READS_PR_CODE",
@@ -14,6 +14,10 @@
   "functional-tests.yml:functional": {
     "exposure": "RUNS_PR_CODE",
     "reason": "Builds a wheel from the checkout, installs it in a venv, installs the requirements files the branch names, and runs the branch's functional suite under sudo on an ephemeral VM runner."
+  },
+  "functional-tests.yml:automated_reviewer": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Calls shakenfist/actions pr-auto-review.yml@main with pull-requests: write and issues: write, so the reviewer's code comes from another repository and the job never checks out here. It runs only on pull_request events and only after the functional job passes; the reusable workflow carries its own fork restriction."
   },
   "functional-tests.yml:can-enqueue": {
     "exposure": "NO_CHECKOUT",

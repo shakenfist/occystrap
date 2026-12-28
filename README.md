@@ -61,6 +61,7 @@ directory:
 - [Command Reference](https://github.com/shakenfist/occystrap/blob/develop/docs/command-reference.md) - Complete CLI reference
 - [Use Cases](https://github.com/shakenfist/occystrap/blob/develop/docs/use-cases.md) - Common scenarios and examples, including airgapped mirroring and Podman
 - [Performance Tuning](https://github.com/shakenfist/occystrap/blob/develop/docs/performance.md) - Parallelism, rate limiting, retries, and benchmarking
+- [Extending Occy Strap](https://github.com/shakenfist/occystrap/blob/develop/docs/extending.md) - Adding inputs, filters, and outputs
 - [Pipeline Architecture](https://github.com/shakenfist/occystrap/blob/develop/docs/pipeline.md) - How inputs, filters, and outputs compose
 - [Implementation Internals](https://github.com/shakenfist/occystrap/blob/develop/docs/internals.md) - Quay discovery, the Docker integrations, the proxy, parallelism, caching, and the HTTP layer
 - [Development](https://github.com/shakenfist/occystrap/blob/develop/docs/development.md) - Setup, tests, releasing, dependency updates, and the PR bot commands

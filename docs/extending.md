@@ -101,6 +101,7 @@ rename it to a more generic helper).
    `verify()`. See `DirWriter` for a reference implementation.
 5. Register in `PipelineBuilder.build_output()` in `occystrap/pipeline.py`
 6. Add the scheme to `OUTPUT_SCHEMES` in `occystrap/uri.py`
+
 ## Which class to copy
 
 For anything the pipeline already does once, copy the existing class

@@ -11,6 +11,9 @@ Master plans decompose their work into numbered phases. Where the
 phases are large enough to want their own documents they are named for
 their master plan with `-phase-NN-descriptive` appended, and they are
 tracked in the master plan's Execution table rather than listed here.
+This repository also tracks phases as prose sections inside the master
+plan, with no phase files or table, where they are small (for example
+`PLAN-static-registry.md`); both forms are in use.
 
 The `Status` column holds exactly one term from the shared vocabulary in
 `PLAN-TEMPLATE.md`: `Proposed`, `Not started`, `In progress`, `Blocked`,
@@ -35,4 +38,4 @@ maintained document, so it may state things a later phase overturned.
 | 2026-03-25 | [Post-write verification for output integrity](https://github.com/shakenfist/occystrap/blob/6f65194925d47447abeb44b1888e4389365fb6d7/docs/plans/PLAN-post-write-verification.md) (retired) | Read back what each output writer produced and confirm it matches the image that was fetched | Complete | 1. Framework and DirWriter, 2. Tar and Docker writers, 3. Registry writer, 4. Docs and functional tests |
 | 2026-06-20 | [Compatibility enhancements](PLAN-compatibility.md) | Close the gaps between what occystrap handles and what the registries serve, in priority order | Proposed | No phases; priorities 1-6 in the plan, 1 and 4 already shipped |
 | 2026-06-20 | [Registry proxy: future work and known issues](PLAN-registry-proxy-future.md) | The follow-up list left over from the registry proxy plan: upstream freshness checking, layer cache tests, functional tests | Complete | 1. Freshness and layer cache tests (complete), 2. [Pull-through functional tests](PLAN-registry-proxy-future-phase-02-functional-tests.md) (complete), 3. [Push audit](PLAN-registry-proxy-future-phase-03-push-audit.md) (complete), 4. Findings resolution (complete; #224, #221, #220 and #215 left open with reasons) |
-| 2026-06-20 | [Static registry output](PLAN-static-registry.md) | Write a directory tree that nginx plus njs can serve as a read-only Docker registry | Proposed | 1. Writer, 2. njs and config, 3. URI, 4. CLI, 5. Multi-arch (none started) |
+| 2026-06-20 | [Static registry output](PLAN-static-registry.md) | Write a directory tree that nginx plus njs can serve as a read-only Docker registry | Proposed | 1. Writer, 2. njs and config, 3. URI, 4. CLI, 5. Multi-arch, 6. Push audit (none started) |
