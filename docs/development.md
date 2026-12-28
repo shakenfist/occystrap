@@ -161,7 +161,7 @@ the suite runs concurrently and two tests sharing a downstream `repo:tag`
 would see each other's cache state. Someone adding a pull-through test
 therefore adds a tag in both `tools/push-pull-through-tags.sh` and
 `deploy/occystrap_ci/pull_through_tags.py`, rather than reusing an existing
-one; `tests/tools/test_pull_through_tags.py` asserts the two agree.
+one; `deploy/occystrap_ci/tests/tools/test_pull_through_tags.py` asserts the two agree.
 
 The suite can be run on any machine with Docker, not just in CI:
 
@@ -240,9 +240,11 @@ tree and runs scripts from it, so a pull request can change what CI
 executes -- `tools/gitleaks-scan.sh` as much as the test suite. For the
 `vm` lanes that is contained by the runner rather than by the workflow:
 the `vm` label means an ephemeral virtual machine which is discarded after
-the job. The two jobs on the persistent `[self-hosted, static]` pool,
-CodeQL's `analyze` and `source-size-ratchet`, have no such container, so
-their fork guard is what keeps a stranger's code off that pool. The
+the job. The two jobs which run the pull request's own code on the
+persistent `[self-hosted, static]` pool, CodeQL's `analyze` and
+`source-size-ratchet`, have no such container, so their fork guard is
+what keeps a stranger's code off that pool. The `check_paths` jobs
+check the tree out there without running it. The
 `debian-13-docker` image the mermaid lane needs has its docker daemon
 inside that VM. For a fork's pull request the approval gate above
 stands in front of all of that. The mermaid lane also refuses a fork's
@@ -253,10 +255,16 @@ needed more than that would have to run from the base branch's copy
 instead.
 
 What each job reachable from a `pull_request` event does with the
-checkout, job by job, is `.github/fork-exposure.json`; the `merge_group`
-only aggregators `can-merge` and `can-merge-unit` are out of its scope. It is a declaration for a reader rather
-than a verdict: nothing checks an entry against its job, so a lane
-described wrongly and one described rightly look the same.
+checkout, job by job, is `.github/fork-exposure.json`; the
+`merge_group`-only aggregators `can-merge` and `can-merge-unit` are out
+of its scope. It is a declaration for a reader rather than a verdict:
+nothing checks an entry against its job, so a lane described wrongly and
+one described rightly look the same. The three values mean: `NO_CHECKOUT`,
+the job never checks out this repository; `READS_PR_CODE`, it checks the
+tree out, or reads files from it as data, but executes nothing the pull
+request supplies; `RUNS_PR_CODE`, it executes something from the pull
+request's tree. The fleet's `fork-guards` audit, which reads
+`fork-posture.json`, is the wider context.
 
 ## Supply chain checks
 
@@ -518,7 +526,10 @@ failed run is the only signal. The commands are in
 
 ## Workflows taken from the fleet templates
 
-Eight files here are byte-identical copies of templates in
+`SECURITY.md` is a copy of the fleet security-policy template with one
+local section, between its `per-repository section` markers; it is not in
+the table below because it is not byte-identical. Eight files here are
+byte-identical copies of templates in
 [shakenfist/development](https://github.com/shakenfist/development),
 kept that way so that drift is a `diff` rather than a judgement:
 

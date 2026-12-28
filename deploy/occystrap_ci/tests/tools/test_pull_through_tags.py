@@ -28,6 +28,9 @@ SCRIPT_TAG_RE = re.compile(
 
 class TagListTestCase(testtools.TestCase):
     def test_script_pushes_exactly_the_tags_the_tests_use(self):
+        if not os.path.exists(TAG_SCRIPT):
+            self.skipTest(
+                '%s not present; run from a source checkout' % TAG_SCRIPT)
         with open(TAG_SCRIPT) as f:
             loops = SCRIPT_TAG_RE.findall(f.read())
 

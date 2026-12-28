@@ -23,7 +23,6 @@ occystrap/
     proxy_paths.py       # Registry V2 request path parsing and validation
     layer_cache.py       # Cross-invocation layer cache for registry push
     progress.py          # tqdm progress bars with non-TTY fallback
-    docker_extract.py    # Layer extraction utilities
     inputs/              # Input source modules
         __init__.py
         base.py          # ImageInput abstract base class
@@ -62,6 +61,8 @@ docs/                        # All user-facing documentation
     performance.md           # Tuning parallelism and connection reuse
     use-cases.md             # Worked scenarios
     development.md           # Build, test, release, dependency updates, PR bot commands
+    reading-guide.md         # Suggested order for reading the code
+    extending.md             # Recipes for adding inputs, filters and outputs
     docker-tarball-formats.md  # Docker save tarball reference
     tar-format-selection.md  # Choosing a tar format
     plans/                   # Design and phase plans

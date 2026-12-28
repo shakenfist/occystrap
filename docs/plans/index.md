@@ -12,8 +12,8 @@ phases are large enough to want their own documents they are named for
 their master plan with `-phase-NN-descriptive` appended, and they are
 tracked in the master plan's Execution table rather than listed here.
 This repository also tracks phases as prose sections inside the master
-plan, with no phase files or table, where they are small (for example
-`PLAN-static-registry.md`); both forms are in use.
+plan, with no phase files or table, where a phase needs no document of
+its own (for example `PLAN-static-registry.md`); both forms are in use.
 
 The `Status` column holds exactly one term from the shared vocabulary in
 `PLAN-TEMPLATE.md`: `Proposed`, `Not started`, `In progress`, `Blocked`,
