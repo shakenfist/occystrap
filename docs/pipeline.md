@@ -424,6 +424,21 @@ reference implementation. `RegistryWriter.verify()` is the case worth
 knowing about, because `finalize()` closes every HTTP client, so it has to
 build a fresh one rather than reusing the pooled clients.
 
+Recording expectations as the writer goes, rather than comparing the
+output against the source image, is what makes `verify()` indifferent to
+filters. A filter transforms an element before the writer ever sees it,
+so what the writer recorded is already the filtered output's size and
+digest; a verifier written against the input manifest would report every
+content-modifying filter as corruption. For the same reason `verify()`
+checks that what was written is what the writer meant to write, and says
+nothing about whether that was the right thing to write -- that is
+`check`'s question, and the commands are complementary.
+
+`RegistryWriter`'s two HEAD requests per blob are not a duplicate pair.
+The one before upload asks whether the blob is already there so the
+upload can be skipped; the one in `verify()` asks whether everything the
+push claimed to write is reachable now that the manifest has gone up.
+
 ### Driving the pipeline
 
 `_fetch()` in `main.py` is the driver that connects the two halves:
