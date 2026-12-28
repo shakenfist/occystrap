@@ -81,6 +81,37 @@ Both rely on `get_manifest()` and `get_config()` returning `None` when a
 source cannot answer, rather than raising — see the input contract in
 [pipeline.md](pipeline.md#input-sources).
 
+### Why these commands exist
+
+`skopeo inspect`, `crane manifest` and `regctl image inspect` all dump
+image metadata, and `crane validate` checks compressed layer digests
+against the manifest, diff_ids against the config, and the config blob's
+own digest. `check` exists because none of them look at the things
+occystrap's layer manipulation can break:
+
+- **History against layer count.** Filtering layers means filtering the
+  config's `history` array too, and no external validator checks that
+  the non-empty history entries still equal the layer count.
+- **Declared mediaType against the blob's actual compression.** A
+  manifest that says gzip over a zstd blob is an interoperability trap
+  that nothing else reports.
+- **Whiteout preservation.** An `exclude` filter that removes a `.wh.*`
+  entry silently corrupts the filesystem view rather than producing an
+  invalid image.
+- **Docker versus Podman compatibility.** Media type differences,
+  deprecated `ArgsEscaped` and the zstd support floor are warnings no
+  validator emits.
+
+The first of those is not hypothetical: `check` found that `process`
+was forwarding the original `diff_ids` after a content-modifying filter
+had rewritten the layers, which is the bug the commands were built to
+catch and the reason `ImageFilter` buffers the config (see the
+[diff_id contract](pipeline.md#the-diff_id-contract)).
+
+`info` is the summary half of the same argument. The external tools
+present raw data well, and none of them answer "how many layers, how
+many compressed with zstd, how large uncompressed".
+
 ### The info command
 
 `_build_info(input_source)` in `main.py` assembles a dict from whatever
@@ -112,6 +143,23 @@ diff_id by decompressing the layer, and scans tar entries via
 `check_cmd` always runs `check_metadata()` and adds `check_layers()` only
 when `--fast` is absent. It exits non-zero when `results.has_errors` is
 true, which is what makes the command usable as a CI gate.
+
+`check` validates one platform. `get_manifest()` resolves a manifest
+list to the platform selected by `--architecture` and `--variant`, so a
+multi-architecture image is checked for that platform alone and the
+others are not reported on at all
+([occystrap#256](https://github.com/shakenfist/occystrap/issues/256);
+the proxy pull path has the same gap, as
+[occystrap#215](https://github.com/shakenfist/occystrap/issues/215)).
+
+Two checks are deliberately absent. `check` does not recompute
+`sha256(compressed_blob)` against `manifest.layers[i].digest`, because
+the input sources verify that as they download; a reader should not
+take `check` for a standalone validator of an image occystrap did not
+fetch. It also does not compare each blob's compression magic bytes
+against its declared mediaType, which needs raw blob access the
+`fetch()` interface does not offer since it yields decompressed data
+([occystrap#257](https://github.com/shakenfist/occystrap/issues/257)).
 
 ## Docker Daemon Hybrid Streaming
 
