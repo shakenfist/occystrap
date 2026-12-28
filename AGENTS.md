@@ -154,6 +154,16 @@ one is for, is listed once in
 [docs/development.md](docs/development.md#pre-commit-hooks) -- the list
 changes, and a second copy here would be the one that went stale.
 
+## Human review marks
+
+`REVIEWS.md` and `.vscode/*.weaudit*` are the record of which files a
+person has read. They are generated, and they attest in a signed
+commit: never edit them by hand, never mark a file reviewed yourself,
+and never stamp a tree with uncommitted edits. `.vscode/review-scope.toml`
+is the exception -- it is hand-written policy saying which files are
+reviewed at all, so narrowing it is a change that needs a reason.
+See [docs/development.md](docs/development.md#human-review-tracking).
+
 ## Common Tasks
 
 - **Search for files in layers**: Use `SearchFilter` as reference

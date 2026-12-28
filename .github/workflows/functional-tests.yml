@@ -29,9 +29,21 @@ on:
   # "Can merge" stay, so that turning the queue back on is only a
   # ruleset change; see "Merging" in docs/development.md.
   merge_group:
+  # The review marks are dropped from the push trigger, so that a
+  # review session's commit and the daily prune-reviews run do not start
+  # this lane on develop. No required check hangs on it: a push carries
+  # none, and release.yml's CI gate steps across a commit that changed
+  # nothing but these three paths. docs/** and review-scope.toml are
+  # deliberately not dropped here, even though the pull request filter
+  # below drops docs: the gate does not step across those commits, so a
+  # tag on one would have nothing to count.
   push:
     branches:
       - develop
+    paths-ignore:
+      - 'REVIEWS.md'
+      - '.vscode/*.weaudit'
+      - '.vscode/*.weaudit-shas.json'
   pull_request:
     branches:
       - develop
@@ -40,8 +52,9 @@ permissions:
   contents: read
 
 jobs:
-  # Detect changes touching only docs/ and markdown, so that a pull
-  # request which changes nothing else skips the functional tests.
+  # Detect changes touching only docs/, markdown and the review marks,
+  # so that a pull request which changes nothing else skips the
+  # functional tests.
   # The filter runs on pull requests only: on a push, a merge group and
   # workflow_dispatch, code_changed defaults to true, so those always
   # test. On pull requests the base is the pull request's base branch.
@@ -70,11 +83,19 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           predicate-quantifier: 'every'
+          # The weAudit files are review state, which cannot change what
+          # the functional suite does; REVIEWS.md is already covered by
+          # the markdown exclusion. .vscode/review-scope.toml is
+          # deliberately absent -- it decides which files are reviewed
+          # at all, so a pull request narrowing it gets the full suite
+          # and the automated reviewer like any other change.
           filters: |
             code:
               - '**'
               - '!docs/**'
               - '!**/*.md'
+              - '!.vscode/*.weaudit'
+              - '!.vscode/*.weaudit-shas.json'
       # Make the verdict visible in the log rather than inferred from
       # which downstream jobs skipped.
       - name: Report verdict

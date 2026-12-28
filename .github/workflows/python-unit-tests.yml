@@ -31,18 +31,31 @@ on:
   # trigger and "Can merge: unit" stay, so that turning the queue back
   # on is only a ruleset change; see "Merging" in docs/development.md.
   merge_group:
+  # The review marks are dropped from the push trigger, so that a
+  # review session's commit and the daily prune-reviews run do not start
+  # this lane on develop. No required check hangs on it: a push carries
+  # none, and release.yml's CI gate steps across a commit that changed
+  # nothing but these three paths. docs/** and review-scope.toml are
+  # deliberately not dropped here, even though the pull request filter
+  # below drops docs: the gate does not step across those commits, so a
+  # tag on one would have nothing to count.
   push:
     branches:
       - develop
+    paths-ignore:
+      - 'REVIEWS.md'
+      - '.vscode/*.weaudit'
+      - '.vscode/*.weaudit-shas.json'
   pull_request:
     branches:
       - develop
 
 jobs:
-  # Detect changes touching only docs/ and markdown, so that a pull
-  # request which changes nothing else skips the lint and unit tests.
+  # Detect changes touching only docs/, markdown and the review marks,
+  # so that a pull request which changes nothing else skips the lint and
+  # unit tests.
   # The filter runs on pull requests only: on a push and on a merge
-  # group code_changed defaults to true, so those runs always test. On
+  # group both outputs default to true, so those runs always test. On
   # pull requests the base is the pull request's base branch. Unlike
   # functional-tests.yml this workflow has no workflow_dispatch
   # trigger, so a docs-only pull request cannot run this lane by hand.
@@ -61,8 +74,21 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    # Two outputs, because the jobs below read the tree differently.
+    # code_changed is the build filter. non_review_changed drops the
+    # review marks and nothing else, for the source size ratchet: a
+    # source file under docs/ does change a whole-tree verdict, so the
+    # build filter would skip a run that should have failed.
+    #
+    # .vscode/review-scope.toml is in neither filter. It decides which
+    # files are reviewed at all, so a pull request narrowing it is
+    # linted and tested like any other change.
+    #
+    # Each falls back to 'true', so a filter step that did not run
+    # leaves both sets of jobs running.
     outputs:
       code_changed: ${{ steps.filter.outputs.code || 'true' }}
+      non_review_changed: ${{ steps.filter.outputs.non_review || 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name == 'pull_request'
@@ -76,10 +102,19 @@ jobs:
               - '**'
               - '!docs/**'
               - '!**/*.md'
+              - '!.vscode/*.weaudit'
+              - '!.vscode/*.weaudit-shas.json'
+            non_review:
+              - '**'
+              - '!REVIEWS.md'
+              - '!.vscode/*.weaudit'
+              - '!.vscode/*.weaudit-shas.json'
       # Make the verdict visible in the log rather than inferred from
       # which downstream jobs skipped.
       - name: Report verdict
-        run: echo "code_changed=${{ steps.filter.outputs.code || 'true (defaulted)' }}"
+        run: |
+          echo "code_changed=${{ steps.filter.outputs.code || 'true (defaulted)' }}"
+          echo "non_review_changed=${{ steps.filter.outputs.non_review || 'true (defaulted)' }}"
 
   lint:
     needs: check_paths
@@ -149,25 +184,33 @@ jobs:
   # hooks installed, and a branch pushed with --no-verify would never be
   # measured.
   #
-  # It does not consume check_paths, for the same reason the hook is
-  # always_run: a source file anywhere, either baseline or either
-  # exclude file can change the verdict, and the job takes seconds. A
-  # static runner is enough -- the script is stdlib-only Python over
-  # `git ls-files`, and installs nothing.
+  # A static runner is enough -- the script is stdlib-only Python over
+  # `git ls-files`, and installs nothing. The pre-commit hook stays
+  # always_run: a hook has no filter output to read.
   source-size-ratchet:
     name: "Source size ratchet"
+    needs: check_paths
     runs-on: [self-hosted, static]
     timeout-minutes: 5
-    # Fork-guarded, because the job runs tools/source-size-ratchet.py
-    # from the checkout, which a fork can edit, and this fleet's CI
-    # runs on self-hosted runners. The consequence is deliberate: a
-    # fork pull request reports no ratchet verdict, which is why "Can
-    # enqueue: unit" below counts this job as passed when it was
-    # skipped. On a merge group and on a push the first clause is true,
-    # so the job runs and "Can merge: unit" requires it outright.
+    # Three conditions, each load-bearing. !cancelled() makes this job
+    # evaluate its own condition rather than inherit a failed
+    # check_paths as a skip, which a required check reads as green.
+    # non_review_changed rather than code_changed, because a source file
+    # under docs/ does change a whole-tree verdict, so the build filter
+    # would skip a run that should have failed; review marks cannot
+    # change it. And the fork guard, because the job runs
+    # tools/source-size-ratchet.py from the checkout, which a fork can
+    # edit, on this fleet's self-hosted runners.
+    #
+    # Both skips are why "Can enqueue: unit" below counts this job as
+    # passed when it skipped. On a merge group and on a push the filter
+    # defaults to true and the fork clause holds, so the job runs and
+    # "Can merge: unit" requires it outright.
     if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      !cancelled()
+      && needs.check_paths.outputs.non_review_changed != 'false'
+      && (github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository)
     # The same key shape as lint above, and for the same reasons: keyed
     # on the commit for a push, so a later push cannot cancel the run
     # release.yml's CI gate needs for an earlier commit, and on the
@@ -235,9 +278,10 @@ jobs:
     timeout-minutes: 5
     steps:
       # Two jobs may be skipped here: lint, because check_paths found
-      # nothing but docs, and source-size-ratchet, because the pull
-      # request is from a fork and the job is fork-guarded. Any other
-      # skipped job fails.
+      # nothing but docs, markdown or review marks, and
+      # source-size-ratchet, because the pull request is from a fork and
+      # the job is fork-guarded, or because it changed review marks
+      # alone. Any other skipped job fails.
       - name: Transform outcomes
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}

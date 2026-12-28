@@ -57,7 +57,8 @@ occystrap process registry://docker.io/library/python:3.11 tar://python.tar \
 - [Performance Tuning](performance.md) - Parallelism flags, connection
   efficiency, and recommended settings
 - [Development](development.md) - Setup, tests, the source size
-  ratchet, releasing, dependency updates, and the PR bot commands
+  ratchet, releasing, dependency updates, human review tracking, and
+  the PR bot commands
 
 Design and phase plans, current and historical, live in
 [plans/](plans/), and every one of them is registered in

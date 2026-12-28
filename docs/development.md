@@ -382,9 +382,93 @@ by hand:
 gh workflow run functional-tests.yml --ref <branch>
 ```
 
+## Human review tracking
+
+Whole-file human review state records which files a person has
+actually read, as distinct from which ones a tool has checked. It is
+complementary to pull request review, which only ever sees a delta,
+and to the consistency audits, which only catch mechanical drift.
+The design, the attestation model and the adoption procedure are in
+shakenfist/development's
+[code-review-tracking](https://github.com/shakenfist/development/blob/main/docs/code-review-tracking.md);
+what follows is only what is specific to this repository.
+
+`tools/review-tracking.sh` is the by-hand wrapper. It finds a clone of
+shakenfist/development -- `$SHAKENFIST_DEVELOPMENT`, then a sibling
+`../development`, then `~/src/shakenfist/development` -- and passes its
+arguments through:
+
+```bash
+./tools/review-tracking.sh next            # pick an unreviewed file
+./tools/review-tracking.sh stamp           # record what was just read
+./tools/review-tracking.sh regen           # rebuild REVIEWS.md
+./tools/review-tracking.sh status          # coverage at HEAD
+./tools/review-tracking.sh scope-orphans   # files in neither list
+```
+
+`REVIEWS.md` is generated. Never edit it by hand: `stamp`, `prune` and
+`regen` all rewrite it from the marks in `.vscode/*.weaudit` and the
+stamped blob SHAs beside them, so a hand edit is discarded by the next
+run of any of the three -- silently, because what replaces it looks
+like a normal regeneration.
+
+`.vscode/review-scope.toml` is the exception, and the one file here
+that is a decision rather than a record: it says which files are
+subject to review, and every tracked file has to be either in scope or
+named by an `exclude` entry with a reason. Run `scope-orphans` after
+editing it.
+
+`.gitignore` ignores `.vscode/*` with exceptions for the review state,
+rather than ignoring `.vscode/` wholesale -- git cannot re-include a
+file whose parent directory is excluded, so the exceptions under a bare
+`.vscode/` would do nothing. Everything else weAudit writes there,
+including its per-session day log, stays ignored.
+
+### What review-only changes do to CI
+
+A review session's commit, and the daily `prune-reviews` run, change
+`REVIEWS.md` and the weAudit files and nothing else. Those paths are
+excluded from the `code` filter in `functional-tests.yml` and
+`python-unit-tests.yml` and from CodeQL's, so the functional suite,
+lint, the unit tests and the analysis all skip such a pull request;
+`Can enqueue` and `Can enqueue: unit` count the skips as passes, so the
+merge is not wedged. The source size ratchet skips them too, but on
+`check_paths`' second output, `non_review_changed`, because it measures
+the whole tree and a source file under `docs/` -- which the `code`
+filter drops -- does change its verdict.
+
+The supply-chain scanners deliberately do not skip. Review notes are
+prose, and prose is where a secret or a smuggled Unicode character
+would land, so gitleaks and the agent context lint read every change.
+
+On a push to `develop` -- which is what the prune run makes -- the two
+test workflows drop the same three paths at the trigger instead, so the
+lane never starts. Nothing required hangs on a push, and `release.yml`'s
+CI gate steps across a commit that changed nothing but those paths, so a
+tag landing on a prune commit still finds the CI run on its parent. That
+is why `docs/**` is dropped from the pull request filter but not from
+the push one: the gate does not step across a docs-only commit, so a tag
+on one would have nothing to count.
+
+`.vscode/review-scope.toml` is in no pull request filter but CodeQL's.
+It decides what is reviewed at all, so a pull request narrowing it gets
+lint, the tests and the automated reviewer like any other change.
+
+### The GitHub side
+
+`prune-reviews.yml` needs configuration that is not in the tree: a
+`review-marks` environment whose deployment-branch policy is what keeps
+the push credential unreadable from any other branch, and -- because
+this repository's `develop` ruleset requires a pull request -- the
+`shakenfist-review-marks` App, its key in that environment, and a
+bypass for it on the ruleset. Without them the workflow mints nothing,
+pushes with `GITHUB_TOKEN`, and the ruleset refuses the push; the
+failed run is the only signal. The commands are in
+[code-review-tracking](https://github.com/shakenfist/development/blob/main/docs/code-review-tracking.md#adopting-a-repository).
+
 ## Workflows taken from the fleet templates
 
-Five files here are byte-identical copies of templates in
+Eight files here are byte-identical copies of templates in
 [shakenfist/development](https://github.com/shakenfist/development),
 kept that way so that drift is a `diff` rather than a judgement:
 
@@ -395,10 +479,16 @@ kept that way so that drift is a `diff` rather than a judgement:
 | `tools/mermaid-lint.sh` | `templates/mermaid-lint/mermaid-lint.sh` | `4859ea9` |
 | `tools/source-size-ratchet.py` | `templates/source-size-ratchet/source-size-ratchet.py` | `a75d760` |
 | `.github/workflows/codeql-analysis.yml` | `templates/codeql/codeql-analysis.yml` | `37bd666` |
+| `.github/workflows/prune-reviews.yml` | `templates/review-tracking/prune-reviews.yml` | `8eed24b` |
+| `tools/ci-prune-reviews.sh` | `templates/review-tracking/ci-prune-reviews.sh` | `b9fc3af` |
+| `tools/review-tracking.sh` | `templates/review-tracking/review-tracking.sh` | `3d50a6b` |
 
-The same five paths are listed in `tools/comment-block-exclude`, so
+The same eight paths are listed in `tools/comment-block-exclude`, so
 adding a copy here means adding it there too, and a copy that stops
 being byte-identical moves to `tools/comment-block-baseline` instead.
+The `review-tracking-templates` consistency audit fails this repository
+if any of the last three drifts, so a template change upstream is
+re-synced here rather than carried.
 
 Fix them upstream and re-copy, rather than editing them here: the
 comments they carry are the template's, and the reason the bot trigger
