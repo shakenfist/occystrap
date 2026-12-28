@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "files": {
+    ".github/workflows/codeql-analysis.yml": {
+      "sha": "d47d989db0b635f5c811da4f06f0607bcfdaf526",
+      "date": "2026-12-01",
+      "imported": {
+        "repo": "shakenfist/development",
+        "reviewer": "mikal",
+        "path": ".github/workflows/codeql-analysis.yml",
+        "commit": "db0cfcb0cbdbe0d927ab2b76d32f69e414f7c7c7",
+        "verified": true
+      }
+    },
+    ".github/workflows/mermaid-lint.yml": {
+      "sha": "b03b52d15c5486cd099dd93c8e75876a03e4fb1f",
+      "date": "2026-12-02",
+      "imported": {
+        "repo": "shakenfist/development",
+        "reviewer": "mikal",
+        "path": ".github/workflows/mermaid-lint.yml",
+        "commit": "7857c18ca5b7fe8fb3037bce1ee7379b22b4c652",
+        "verified": true
+      }
+    },
+    ".github/workflows/prune-reviews.yml": {
+      "sha": "e26503ce741b47a1e1fa6edceae8ab710619ac54",
+      "date": "2026-11-25",
+      "imported": {
+        "repo": "shakenfist/development",
+        "reviewer": "mikal",
+        "path": ".github/workflows/prune-reviews.yml",
+        "commit": "ba5b12a0ff28ee446c284c591e01dffa60746df7",
+        "verified": true
+      }
+    },
+    "tools/ci-prune-reviews.sh": {
+      "sha": "3c00a9489c0b571bfdd0d1f1170344cfc33b44ff",
+      "date": "2026-11-01",
+      "imported": {
+        "repo": "shakenfist/development",
+        "reviewer": "mikal",
+        "path": "templates/review-tracking/ci-prune-reviews.sh",
+        "commit": "d8055a5e16965c0780483c737cca94caeabe81d8",
+        "verified": true
+      }
+    },
+    "tools/mermaid-lint.sh": {
+      "sha": "7b989e8578bf69f11e727548429fc254bc838a72",
+      "date": "2026-12-02",
+      "imported": {
+        "repo": "shakenfist/development",
+        "reviewer": "mikal",
+        "path": "templates/mermaid-lint/mermaid-lint.sh",
+        "commit": "7857c18ca5b7fe8fb3037bce1ee7379b22b4c652",
+        "verified": true
+      }
+    },
+    "tools/review-tracking.sh": {
+      "sha": "fcadd30b9cea7aec8c747c7f43ef1864bc01bbef",
+      "date": "2026-10-28",
+      "imported": {
+        "repo": "shakenfist/development",
+        "reviewer": "mikal",
+        "path": "templates/review-tracking/review-tracking.sh",
+        "commit": "94b8a1385ce1562efc7deb40a2b8710270a9985b",
+        "verified": true
+      }
+    }
+  }
+}
