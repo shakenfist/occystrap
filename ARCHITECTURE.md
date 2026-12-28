@@ -114,7 +114,9 @@ to pick is [docs/tar-format-selection.md](docs/tar-format-selection.md).
 
 | Topic | Document |
 |-------|----------|
+| An order to read the code in | [docs/reading-guide.md](docs/reading-guide.md) |
 | The pipeline, its elements, sources, filters and writers | [docs/pipeline.md](docs/pipeline.md) |
+| Adding a filter, input, output, command or proxy route | [docs/extending.md](docs/extending.md) |
 | Every command, flag and URI | [docs/command-reference.md](docs/command-reference.md) |
 | Quay discovery, Docker integrations, the proxy, parallelism, HTTP | [docs/internals.md](docs/internals.md) |
 | Tuning parallelism and connection reuse | [docs/performance.md](docs/performance.md) |
