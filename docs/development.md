@@ -98,6 +98,35 @@ reports no ratchet verdict and `Can enqueue: unit` counts the skipped
 job as passed; the ratchet is enforced on the push to `develop`
 instead.
 
+## Log level check
+
+`tools/check-log-levels.sh` fails any file under `occystrap/` with more
+than ten `LOG.info()` calls. The level policy it defends is in
+[AGENTS.md](https://github.com/shakenfist/occystrap/blob/develop/AGENTS.md#logging-conventions):
+INFO is milestones, and per-layer, per-request and per-blob detail is
+DEBUG.
+
+It counts call sites rather than judging levels, which is the only part
+of the policy a script can check. What it actually catches is verbosity
+creep -- a change that adds a dozen `info` calls without anyone asking
+whether they should have been `debug` -- rather than a single call at
+the wrong level, and the threshold is set for that: after the audit
+which set the policy, no file had more than seven.
+
+Three stricter options were considered and rejected when the check was
+written. `black` would have fixed the line wrapping the audit was also
+about, but it imposes a whole formatting style to get there. Asserting
+an exact log line count in the tests is too fragile to survive ordinary
+changes. A grep for a `with_fields()` call preceding each new log call
+would nudge towards structured context, but it cannot tell a function
+that needs fields from one that does not, and the level check already
+catches the regression that matters.
+
+Counting call sites does leave one hole: a single `LOG.info()` inside a
+per-layer loop passes the hook and still floods an ordinary run. Nothing
+measures how many lines a run actually emits
+([occystrap#260](https://github.com/shakenfist/occystrap/issues/260)).
+
 ## Running tests
 
 Unit tests are in `occystrap/tests/` and can be run with:
