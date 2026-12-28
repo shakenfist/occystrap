@@ -222,20 +222,35 @@ does not apply to `workflow_dispatch`:
 `gh workflow run functional-tests.yml --ref <branch>`. The `Supply chain`
 lane is deliberately not filtered.
 
+### Fork pull requests
+
+This repository's posture is **approval**: every run from an external
+contributor waits for a maintainer to release it, and that one gate
+stands in front of all of the jobs rather than a guard sitting inside
+each. The setting is GitHub's `fork-pr-contributor-approval`, set to
+`all_external_contributors`, which is a repository setting rather than
+something these workflow files can assert. `.github/fork-posture.json`
+declares it so that the fleet's `fork-guards` audit can read it, and
+points back at this section.
+
 Every lane that runs on a pull request checks out the pull request's own
 tree and runs scripts from it, so a pull request can change what CI
 executes -- `tools/gitleaks-scan.sh` as much as the test suite. That is
 contained by the runner rather than by the workflow: the `vm` label means
 an ephemeral virtual machine which is discarded after the job, and the
 `debian-13-docker` image the mermaid lane needs has its docker daemon
-inside that VM. Fork pull requests additionally need a maintainer to
-approve the run before any of it starts, which is a repository setting
-rather than something these files can assert. The mermaid lane also
-refuses a fork's pull request outright, as defence in depth: its checker
-comes from `shakenfist/actions` and runs on the VM outside the container
-it starts, and a fork can edit the workflow which calls it. A lane which
+inside that VM. For a fork's pull request the approval gate above
+stands in front of all of that. The mermaid lane also refuses a fork's
+pull request outright, as defence in depth: its checker comes from
+`shakenfist/actions` and runs on the VM outside the container it
+starts, and a fork can edit the workflow which calls it. A lane which
 needed more than that would have to run from the base branch's copy
 instead.
+
+What each job does with the checkout, job by job, is
+`.github/fork-exposure.json`. It is a declaration for a reader rather
+than a verdict: nothing checks an entry against its job, so a lane
+described wrongly and one described rightly look the same.
 
 ## Supply chain checks
 
