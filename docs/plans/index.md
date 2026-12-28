@@ -19,9 +19,14 @@ that term belongs in the plan file, with a one line summary in `Intent`.
 
 ## Master plans
 
+A plan linked by a pinned `blob/<sha>/` URL has been retired, and its
+row is marked `(retired)`. Its reasoning now lives in the `docs/` page
+that owns the topic; the pinned copy is frozen history rather than a
+maintained document, so it may state things a later phase overturned.
+
 | Date | Plan | Intent | Status | Phases |
 |------|------|--------|--------|--------|
-| 2026-02-07 | [Refactor developer automation workflows to shared actions](PLAN-workflow-refactor.md) | Take the PR bot workflows from imago's copies to shakenfist/actions, with occystrap as the first consumer | Complete | Phases in the plan; the comment addresser it added has since been retired fleet-wide |
+| 2026-02-07 | [Refactor developer automation workflows to shared actions](https://github.com/shakenfist/occystrap/blob/7600cc6db9d93c3335f12a01048710f6ac58aa91/docs/plans/PLAN-workflow-refactor.md) (retired) | Take the PR bot workflows from imago's copies to shakenfist/actions, with occystrap as the first consumer | Complete | Phases in the plan; the comment addresser it added has since been retired fleet-wide |
 | 2026-02-14 | [Implementing `info` and `check` subcommands](PLAN-info-check.md) | Report what an image contains, and verify that a copy of one is complete and intact, with text and JSON output | Complete | Steps 1-8 in the plan |
 | 2026-02-17 | [A more structured and less verbose approach to logging](PLAN-structured-logging.md) | Make INFO mean milestones, adopt `with_fields()` summaries, and keep it that way with a pre-commit log level check | Complete | Six commits, summarised in the plan |
 | 2026-02-26 | [Registry proxy mode](PLAN-registry-proxy.md) | Run occystrap as a long-lived filtering registry so a batch build can push through it | Complete | 1. Persistent proxy, 2. Concurrent images, 3. Pull-through |
