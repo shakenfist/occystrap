@@ -56,6 +56,7 @@ In the [docs/](https://github.com/shakenfist/occystrap/blob/develop/docs/index.m
 directory:
 
 - [Documentation Index](https://github.com/shakenfist/occystrap/blob/develop/docs/index.md) - Overview and key concepts
+- [Reading Guide](https://github.com/shakenfist/occystrap/blob/develop/docs/reading-guide.md) - An order to read the code in, and what to look at in each file
 - [Installation](https://github.com/shakenfist/occystrap/blob/develop/docs/installation.md) - Getting started guide
 - [Command Reference](https://github.com/shakenfist/occystrap/blob/develop/docs/command-reference.md) - Complete CLI reference
 - [Use Cases](https://github.com/shakenfist/occystrap/blob/develop/docs/use-cases.md) - Common scenarios and examples, including airgapped mirroring and Podman
