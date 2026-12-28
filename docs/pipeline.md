@@ -779,3 +779,25 @@ of bare `os.path.join()`. This resolves the joined path via
 `os.path.realpath()` and validates it stays within the
 intended base directory, raising `PathEscapeError` if
 traversal is detected.
+
+### Known gaps
+
+Three weaknesses found in a push review are recorded rather than fixed,
+so that a reader does not take the two helpers above for the whole
+story:
+
+- The token endpoint in a registry's `WWW-Authenticate` header is
+  fetched without validating where it points, and `--username` and
+  `--password` are sent to it as HTTP Basic. A registry occystrap is
+  pointed at therefore chooses a URL occystrap will request, and can be
+  handed the operator's credentials
+  ([occystrap#263](https://github.com/shakenfist/occystrap/issues/263)).
+- Debug logging prints every request and response header verbatim, so
+  `--debug` writes registry bearer tokens and a quay.io API token into
+  the log
+  ([occystrap#264](https://github.com/shakenfist/occystrap/issues/264)).
+- `util.execute()` runs its command through a shell, and `mounts://`
+  builds that command by interpolating layer paths. `safe_path_join()`
+  bounds where a path may point, which is not the same as making it
+  safe to paste into a shell command
+  ([occystrap#265](https://github.com/shakenfist/occystrap/issues/265)).
