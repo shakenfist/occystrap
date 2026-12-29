@@ -56,10 +56,12 @@ In the [docs/](https://github.com/shakenfist/occystrap/blob/develop/docs/index.m
 directory:
 
 - [Documentation Index](https://github.com/shakenfist/occystrap/blob/develop/docs/index.md) - Overview and key concepts
+- [Reading Guide](https://github.com/shakenfist/occystrap/blob/develop/docs/reading-guide.md) - An order to read the code in, and what to look at in each file
 - [Installation](https://github.com/shakenfist/occystrap/blob/develop/docs/installation.md) - Getting started guide
 - [Command Reference](https://github.com/shakenfist/occystrap/blob/develop/docs/command-reference.md) - Complete CLI reference
 - [Use Cases](https://github.com/shakenfist/occystrap/blob/develop/docs/use-cases.md) - Common scenarios and examples, including airgapped mirroring and Podman
 - [Performance Tuning](https://github.com/shakenfist/occystrap/blob/develop/docs/performance.md) - Parallelism, rate limiting, retries, and benchmarking
+- [Extending Occy Strap](https://github.com/shakenfist/occystrap/blob/develop/docs/extending.md) - Adding inputs, filters, and outputs
 - [Pipeline Architecture](https://github.com/shakenfist/occystrap/blob/develop/docs/pipeline.md) - How inputs, filters, and outputs compose
 - [Implementation Internals](https://github.com/shakenfist/occystrap/blob/develop/docs/internals.md) - Quay discovery, the Docker integrations, the proxy, parallelism, caching, and the HTTP layer
 - [Development](https://github.com/shakenfist/occystrap/blob/develop/docs/development.md) - Setup, tests, releasing, dependency updates, and the PR bot commands
@@ -69,6 +71,7 @@ Project reference files:
 
 - [ARCHITECTURE.md](https://github.com/shakenfist/occystrap/blob/develop/ARCHITECTURE.md) - Directory structure and an index into docs/
 - [AGENTS.md](https://github.com/shakenfist/occystrap/blob/develop/AGENTS.md) - Guide for AI coding assistants
+- [SECURITY.md](https://github.com/shakenfist/occystrap/blob/develop/SECURITY.md) - How to report a vulnerability
 - [IMAGE_STORES.md](https://github.com/shakenfist/occystrap/blob/develop/IMAGE_STORES.md) - Image storage format notes
 
 This project includes Claude Code skills in `.claude/skills/` covering

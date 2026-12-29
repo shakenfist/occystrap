@@ -355,7 +355,7 @@ reference.
 Run 2026-12-04 as phase 3, over the accumulated work of phases 1 and 2.
 The phase plan is
 [PLAN-registry-proxy-future-phase-03-push-audit.md](PLAN-registry-proxy-future-phase-03-push-audit.md);
-the runbook is [PUSH-AUDIT.md](../../PUSH-AUDIT.md).
+the runbook is [PUSH-AUDIT.md](https://github.com/shakenfist/occystrap/blob/develop/PUSH-AUDIT.md).
 
 ### Scope
 

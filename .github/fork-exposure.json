@@ -1,0 +1,54 @@
+{
+  "codeql-analysis.yml:check_paths": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Has no checkout step at all: dorny/paths-filter reads the changed-file list from the pull request API and the job only publishes a code_changed output."
+  },
+  "codeql-analysis.yml:analyze": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the merge ref and runs github/codeql-action's autobuild over it, which executes the branch's own build. It runs on the persistent [self-hosted, static] pool, so the job's fork guard, which skips it for a fork's pull request, is the only containment."
+  },
+  "functional-tests.yml:check_paths": {
+    "exposure": "READS_PR_CODE",
+    "reason": "Checks out the merge ref but runs nothing from it; dorny/paths-filter reads the changed-file list from the pull request API, and the only other step echoes the verdict."
+  },
+  "functional-tests.yml:functional": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Builds a wheel from the checkout, installs it in a venv, installs the requirements files the branch names, and runs the branch's functional suite under sudo on an ephemeral VM runner."
+  },
+  "functional-tests.yml:automated_reviewer": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Calls shakenfist/actions pr-auto-review.yml@main with pull-requests: write and issues: write, so the reviewer's code comes from another repository and the job never checks out here. It runs only on pull_request events and only after the functional job passes; the reusable workflow carries its own fork restriction."
+  },
+  "functional-tests.yml:can-enqueue": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Aggregator: reads the needs context through jq and never checks out. Its token has no scopes."
+  },
+  "mermaid-lint.yml:mermaid-lint": {
+    "exposure": "READS_PR_CODE",
+    "reason": "Lints the checkout's tracked markdown with shakenfist/actions/mermaid-lint@main, so the tool comes from another repository and the branch is read as data. The job is also fork-guarded, which a fork's own copy of this workflow could remove."
+  },
+  "python-unit-tests.yml:check_paths": {
+    "exposure": "READS_PR_CODE",
+    "reason": "Checks out the merge ref but runs nothing from it; dorny/paths-filter reads the changed-file list from the pull request API, and the only other step echoes the verdict."
+  },
+  "python-unit-tests.yml:lint": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tox -eflake8 and tox -epy3 from the checkout on an ephemeral VM runner, so the branch chooses the tox configuration, the dependencies installed into each environment, and the test code that runs."
+  },
+  "python-unit-tests.yml:source-size-ratchet": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/source-size-ratchet.py from the checkout, under python3 -I so a module planted in tools/ cannot shadow the standard library. The job is fork-guarded, so a fork's pull request skips it where the base branch's copy of this workflow is what runs."
+  },
+  "python-unit-tests.yml:can-enqueue-unit": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Aggregator: reads the needs context through jq and never checks out. Its token has no scopes."
+  },
+  "supply-chain.yml:gitleaks": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/gitleaks-scan.sh from the checkout on an ephemeral VM runner, so the branch chooses the script and the gitleaks configuration it passes."
+  },
+  "supply-chain.yml:agent-context": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs the skillsaw pre-commit hook from the checkout's .pre-commit-config.yaml, so the branch chooses which hook runs and at which revision."
+  }
+}

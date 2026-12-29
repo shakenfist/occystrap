@@ -39,6 +39,10 @@ occystrap process registry://docker.io/library/python:3.11 tar://python.tar \
 
 ### Reference
 
+- [Reading Guide](reading-guide.md) - An order to read the code in, and what
+  to look at in each file
+- [Extending Occy Strap](extending.md) - Adding a filter, input, output,
+  command or proxy route
 - [Command Reference](command-reference.md) - Complete CLI commands, options,
   URI schemes, and filters
 - [Pipeline Architecture](pipeline.md) - Understanding inputs, filters, and
