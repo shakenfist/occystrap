@@ -87,8 +87,7 @@ One more principle is specific to this repository:
    boundary.** Every runner here is self-hosted, the
    Actions contributor-approval policy is
    `all_external_contributors`, and "Fork pull requests" in
-   `docs/development.md`
-   ("Fork pull requests") says in terms that the approval gate is
+   `docs/development.md` says in terms that the approval gate is
    the boundary and a per-job fork guard only defence in
    depth. Most lanes run the branch's own code on approval,
    some of them on machines holding the key to every node in
@@ -272,8 +271,11 @@ pull request head's own test suite. `tox.ini` chooses the
 interpreter, the dependency set and the command;
 `.stestr.conf` chooses which files are collected as tests;
 the `__init__.py` files under `occystrap/tests/` are imported
-by collection before any test runs; and so is any
-`conftest.py`.
+by collection before any test runs. The suite runs under
+stestr, which does not import `conftest.py`, so none is read
+today; the path is guarded because one appearing would mean
+pytest had been introduced, itself a change to what
+collection executes.
 
 `deploy/` is the entry on that list most easily mistaken for
 data. It is a second Python project, with its own `tox.ini`,
@@ -335,8 +337,7 @@ exits zero for a hook it skipped because no file matched, so
 the scanner treats a hook that did not print `Passed` as a
 finding rather than as clean.
 
-The script needs GNU `grep` (for `-P`), GNU `xargs` (for
-`-r`), `pre-commit`, `gitleaks`, `ssh-keygen` (Debian:
+The script needs GNU `grep` (for `-P`), `pre-commit`, `gitleaks`, `ssh-keygen` (Debian:
 `openssh-client`) and `python3`, so a Linux host, and stops
 with an error, not a finding, when any is missing.
 
@@ -467,8 +468,8 @@ Look at:
 
 This repository runs automated agents against pull requests
 -- `automated_reviewer`, and the comment-triggered
-`pr-re-review.yml` and `pr-retest.yml` -- so "an AI assistant
-reading the PR" is not hypothetical here. All three refuse a
+`pr-re-review.yml` -- so "an AI assistant
+reading the PR" is not hypothetical here. Both refuse a
 fork's pull request (the reviewer inside `shakenfist/actions`'
 `pr-auto-review.yml`, the comment lanes through
 `pr-bot-trigger`), which is worth knowing while judging
@@ -525,8 +526,11 @@ Review supply-chain-relevant changes in the diff:
   by commit SHA, and any change to an existing pin.
 - Any Dockerfile or compose file the branch adds -- a new
   base image, an unpinned tag, or a new `RUN` that fetches
-  from the network. There are none in the tree today, so the
-  first one is a new lane and not a change to an old one.
+  from the network. The only Dockerfile today is
+  `deploy/occystrap_ci/testdata/deletion_layers/Dockerfile`, a
+  fixture the functional suite builds, so a change to it
+  changes what the deletion-layer tests assert; a Dockerfile
+  anywhere else is a new lane.
 - `deploy/ansible/` -- playbooks that configure the CI node.
   Whether this tree is still live is
   [occystrap#218](https://github.com/shakenfist/occystrap/issues/218);

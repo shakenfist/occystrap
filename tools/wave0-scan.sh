@@ -32,7 +32,6 @@ command -v gitleaks >/dev/null || die "gitleaks is not installed (Debian 13: apt
 command -v ssh-keygen >/dev/null || die "ssh-keygen is not installed (Debian: openssh-client)"
 command -v python3 >/dev/null || die "python3 is not installed"
 grep -qP 'x' <<<'x' 2>/dev/null || die "grep does not support -P; GNU grep is needed"
-xargs -r true </dev/null 2>/dev/null || die "xargs does not support -r; GNU xargs is needed"
 
 # `detect` is deprecated from 8.19 and a major release will remove it, so ask
 # this binary whether it still has the subcommand rather than failing later
@@ -149,17 +148,17 @@ BIDI_PATTERN="$(sed -n "s/^PATTERN='\(.*\)'$/\1/p" "$WORK/base/tools/check-bidi.
 bidi_files() {
     # NUL-delimited, so a name with a space is not two missing files. A
     # branch that only deletes has nothing left to scan here, and the
-    # history scan still reads every patch.
-    local first
-    first="$(cd "$WORK/pr" \
-        && git diff -z --name-only --diff-filter=ACMR "${BASE}...${HEAD_SHA}" | head -c 1)"
-    if [ -z "$first" ]; then
+    # history scan still reads every patch. check-bidi.sh is run once, not
+    # through xargs, which would fold its exit 1 (finding) and exit 2
+    # (unreadable file) into 123.
+    local -a files
+    mapfile -d '' -t files < <(cd "$WORK/pr" \
+        && git diff -z --name-only --diff-filter=ACMR "${BASE}...${HEAD_SHA}")
+    if [ ${#files[@]} -eq 0 ]; then
         echo "no added or modified files to scan"
         return 0
     fi
-    (cd "$WORK/pr" \
-        && git diff -z --name-only --diff-filter=ACMR "${BASE}...${HEAD_SHA}" \
-        | xargs -0 bash "$WORK/base/tools/check-bidi.sh")
+    (cd "$WORK/pr" && bash "$WORK/base/tools/check-bidi.sh" "${files[@]}")
 }
 
 no_match() {

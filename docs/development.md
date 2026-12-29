@@ -306,6 +306,19 @@ false positive (a documentation placeholder, a test fixture) is
 allowlisted by adding a `.gitleaks.toml` keyed on the text; there is no
 such file yet, because there has been nothing to forgive.
 
+### Unicode control characters and fork pull request scanning
+
+`tools/check-bidi.sh` looks for bidi override and isolate controls
+(Trojan Source, CVE-2021-42574) and zero-width characters. With no
+arguments it scans every tracked file; given file names it scans only
+those. It exits 0 when clean, 1 when it finds a codepoint, and 2 when a
+file could not be read, which is not the same as clean.
+
+`tools/wave0-scan.sh REF` is the operator-run first pass over a fork
+branch described in [MERGE-TEMPLATE.md](https://github.com/shakenfist/occystrap/blob/develop/MERGE-TEMPLATE.md).
+It runs from the base branch's copy of every tool, never from CI, and
+uses `check-bidi.sh` over the changed files.
+
 ### Agent context lint
 
 The `agent context` job runs the `skillsaw` pre-commit hook over the
