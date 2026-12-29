@@ -317,7 +317,8 @@ file could not be read, which is not the same as clean.
 `tools/wave0-scan.sh REF` is the operator-run first pass over a fork
 branch described in [MERGE-TEMPLATE.md](https://github.com/shakenfist/occystrap/blob/develop/MERGE-TEMPLATE.md).
 It runs from the base branch's copy of every tool, never from CI, and
-uses `check-bidi.sh` over the changed files.
+uses `check-bidi.sh` over the changed files. `check-bidi.sh` has no CI
+caller today; it exists for the fork-review path.
 
 ### Agent context lint
 

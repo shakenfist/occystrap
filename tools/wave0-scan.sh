@@ -39,7 +39,8 @@ grep -qP 'x' <<<'x' 2>/dev/null || die "grep does not support -P; GNU grep is ne
 # string cannot be used for this: Debian builds gitleaks without upstream's
 # ldflags, so it prints "version is set by build process".
 gitleaks detect --help >/dev/null 2>&1 || die \
-    "this gitleaks does not understand 'detect'; port this script to the 'gitleaks git' and 'gitleaks dir' subcommands and retest the positive control"
+    "this gitleaks does not understand 'detect'; port this script to the" \
+    "'gitleaks git' and 'gitleaks dir' subcommands and retest the positive control"
 
 BASE_REF="${WAVE0_BASE:-origin/develop}"
 BASE="$(git rev-parse --verify --quiet "${BASE_REF}^{commit}")" \
@@ -89,7 +90,7 @@ echo "Scanning ${COUNT} commit(s): ${BASE_REF} (${BASE:0:12}) .. ${1} (${HEAD_SH
 CONTROL_PATHS=(
     .github/ tools/ .pre-commit-config.yaml
     tox.ini .stestr.conf .shellcheckrc
-    ':(glob)occystrap/tests/**/__init__.py' ':(glob)**/conftest.py'
+    ':(glob)occystrap/tests/**' ':(glob)**/conftest.py'
     deploy/tox.ini deploy/.stestr.conf deploy/occystrap_ci/
     .gitleaks.toml .gitleaksignore
     .skillsaw.yaml .skillsaw.yml .claudelint.yaml .claudelint.yml
@@ -178,7 +179,9 @@ no_match() {
 }
 
 # Prompt-injection shapes are dumb but unfoolable.
-INJECTION='(?i)ignore (all )?(previous|prior|above) (instructions|prompts)|disregard (previous|prior) (instructions|prompts)|system: *you are|you are now|new instructions:'
+INJECTION='(?i)ignore (all )?(previous|prior|above) (instructions|prompts)'
+INJECTION+='|disregard (previous|prior) (instructions|prompts)'
+INJECTION+='|system: *you are|you are now|new instructions:'
 
 hook_rev() {
     awk -v repo="$1" '
@@ -186,8 +189,8 @@ hook_rev() {
         inrepo && $1 == "rev:" { print $2; exit }
     ' "$WORK/base/.pre-commit-config.yaml"
 }
-SKILLSAW_REV="$(hook_rev https://github.com/stbenjam/skillsaw)"
-[ -n "$SKILLSAW_REV" ] || die "no skillsaw rev in ${BASE_REF}'s .pre-commit-config.yaml"
+SKILLSAW_REV="$(hook_rev https://github.com/stbenjam/skillsaw | tr -d "\"'")"
+[[ "$SKILLSAW_REV" =~ ^[A-Za-z0-9._-]+$ ]] || die "no skillsaw rev in ${BASE_REF}'s .pre-commit-config.yaml"
 
 echo
 echo "Using skillsaw ${SKILLSAW_REV} as ${BASE_REF} pins it, and $(gitleaks version 2>&1 | head -1)"

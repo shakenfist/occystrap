@@ -215,8 +215,12 @@ a stale `develop` silently narrows every diff and every scan
 below:
 
 ```sh
-git fetch origin develop pull/<NN>/head:pr<NN>-review
+git fetch origin develop +pull/<NN>/head:pr<NN>-review
 ```
+
+The leading `+` lets a re-fetch after a contributor force-push
+replace the local branch. Record the old sha in `REVIEW-STATE.md`
+first, so the previously reviewed range can still be diffed.
 
 `pull/<NN>/head` resolves the fork, its branch and any
 rename. Nothing is checked out, so no installed
@@ -237,7 +241,7 @@ it must be a ref you trust, never the contributor's.
 
 | Check | Tool | Looks for |
 |-------|------|-----------|
-| Lane changes | `CONTROL_PATHS` in `tools/wave0-scan.sh`, listed first, reviewed by eye | a fork editing the workflow, tox, stestr, `conftest.py`, the `deploy/occystrap_ci` functional harness, pre-commit, shellcheck, agent-context or scanner configuration that decides what runs and what passes |
+| Lane changes | `CONTROL_PATHS` in `tools/wave0-scan.sh`, listed first, reviewed by eye | a fork editing the workflow, tox, stestr, `conftest.py`, the `deploy/occystrap_ci` functional harness, `occystrap/tests/`, pre-commit, shellcheck, agent-context or scanner configuration that decides what runs and what passes |
 | Packaging and builds | `BUILD_PATHS` in `tools/wave0-scan.sh`, listed, reviewed by eye | changed `pyproject.toml`, `MANIFEST.in`, any `*requirements*.txt` (including `deploy/test-requirements.txt`), `setup.py` or `setup.cfg`, Dockerfiles and compose files, the ansible under `deploy/ansible/` |
 | Unicode safety | `develop`'s `tools/check-bidi.sh` over the changed files | Trojan Source (CVE-2021-42574), homoglyph names |
 | Unicode in metadata | `grep` over every commit's message and patch, merges included | the same codepoints in commit messages, removed lines, lines added then removed again, and merge resolutions |
@@ -383,8 +387,8 @@ question rather than a runtime one. That is a change to how
 CI installs gitleaks and belongs in its own pull request
 rather than in this process.
 
-Wave 0 also runs `tools/gitleaks-scan.sh`'s positive control
--- a GitHub token and an RSA private key planted in a scratch
+Wave 0 also runs a positive control modelled on
+`tools/gitleaks-scan.sh`'s (not that script itself) -- a GitHub token and an RSA private key planted in a scratch
 directory, with the check failing if gitleaks does not
 report both. An allowlist wide enough to swallow the control
 is wide enough to swallow a real credential, and "no leaks
@@ -851,7 +855,9 @@ fork's run waits for approval because the repository's
 contributor-approval policy is `all_external_contributors`,
 and the policy applies to each run, so approving one push
 does not approve the next. The approval is the control. Not
-the guards -- four jobs carry one and the rest do not, and
+the guards -- three of the inventoried jobs carry one, plus
+`automated_reviewer`, which refuses forks inside the reusable
+workflow it calls, and the rest do not, and
 a guard lives in a workflow file the branch can edit.
 
 `.github/fork-exposure.json` is the inventory of what the

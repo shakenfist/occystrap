@@ -4,8 +4,11 @@ This file is local-only — never staged, never committed,
 never pushed. It captures the state of a single external
 PR review so that returning to the worktree later does not
 require reconstructing context from scratch.
-The `/REVIEW-STATE.md` entry in `.gitignore` is what backs
-that rule, so do not rename the file.
+The unanchored `REVIEW-STATE.md` entry in `.gitignore` (so it matches
+wherever the review worktree sits) backs that rule on the base branch, so
+do not rename the file. A fork branch may ship its own `.gitignore`, so
+also run `echo REVIEW-STATE.md >> "$(git rev-parse --git-path info/exclude)"`
+in the review worktree.
 
 Copy this template into the review's worktree as
 `REVIEW-STATE.md` at the start of a review (after Step 0
