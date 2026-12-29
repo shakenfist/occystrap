@@ -54,3 +54,8 @@ htmlcov/
 
 # setuptools_scm generated version file
 occystrap/_version.py
+
+# Local-only external-PR review state (MERGE-TEMPLATE.md Step 0). The file
+# holds candid notes on a named contributor, so this entry, not convention,
+# is what keeps it out of a public repository.
+REVIEW-STATE.md
