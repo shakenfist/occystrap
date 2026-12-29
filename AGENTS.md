@@ -35,6 +35,12 @@ branch is pushed for review, and again over a whole plan's accumulated
 work in its final phase. Read it then rather than at the end, so the
 work is done the way the audit asks rather than corrected afterwards.
 
+[MERGE-TEMPLATE.md](MERGE-TEMPLATE.md) is the process for reviewing and
+merging a pull request that came from a fork. Read it before approving
+CI on one, not after: approving a fork's run is what lets a stranger's
+code execute on the runners, and the process exists to put the reading
+in front of that click.
+
 ## Key Patterns
 
 The steps for adding a filter, an input, an output or a multi-image

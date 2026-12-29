@@ -226,6 +226,11 @@ lane is deliberately not filtered.
 
 ### Fork pull requests
 
+[MERGE-TEMPLATE.md](https://github.com/shakenfist/occystrap/blob/develop/MERGE-TEMPLATE.md) is the process for reviewing
+and merging one, and its Step 7 is what this section is read for. The
+posture below says what approving a fork's run releases; that step says
+what to read first.
+
 This repository's posture is **approval**: every run from an external
 contributor waits for a maintainer to release it, and that one gate
 stands in front of all of the jobs rather than a guard sitting inside
