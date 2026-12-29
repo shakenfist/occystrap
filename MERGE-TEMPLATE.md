@@ -87,7 +87,8 @@ One more principle is specific to this repository:
    boundary.** Every runner here is self-hosted, the
    Actions contributor-approval policy is
    `all_external_contributors`, and "Fork pull requests" in
-   `docs/testing.md` says in terms that the approval gate is
+   `docs/development.md`
+   ("Fork pull requests") says in terms that the approval gate is
    the boundary and a per-job fork guard only defence in
    depth. Most lanes run the branch's own code on approval,
    some of them on machines holding the key to every node in
@@ -238,7 +239,7 @@ it must be a ref you trust, never the contributor's.
 | Check | Tool | Looks for |
 |-------|------|-----------|
 | Lane changes | `CONTROL_PATHS` in `tools/wave0-scan.sh`, listed first, reviewed by eye | a fork editing the workflow, tox, stestr, `conftest.py`, the `deploy/occystrap_ci` functional harness, pre-commit, shellcheck, agent-context or scanner configuration that decides what runs and what passes |
-| Packaging and builds | `BUILD_PATHS` in `tools/wave0-scan.sh`, listed, reviewed by eye | changed `pyproject.toml`, `MANIFEST.in`, any `requirements*.txt`, `setup.py` or `setup.cfg`, Dockerfiles and compose files, the ansible under `deploy/ansible/` |
+| Packaging and builds | `BUILD_PATHS` in `tools/wave0-scan.sh`, listed, reviewed by eye | changed `pyproject.toml`, `MANIFEST.in`, any `*requirements*.txt` (including `deploy/test-requirements.txt`), `setup.py` or `setup.cfg`, Dockerfiles and compose files, the ansible under `deploy/ansible/` |
 | Unicode safety | `develop`'s `tools/check-bidi.sh` over the changed files | Trojan Source (CVE-2021-42574), homoglyph names |
 | Unicode in metadata | `grep` over every commit's message and patch, merges included | the same codepoints in commit messages, removed lines, lines added then removed again, and merge resolutions |
 | Prompt-injection shapes | `grep` over the same history | "ignore previous instructions", "you are now", "new instructions:" |
@@ -646,7 +647,7 @@ findings have been triaged.
 **Brief for sub-agent:**
 
 Review the diff for correctness issues, following
-`PUSH-AUDIT.md`'s "2a. Code quality" brief.
+`PUSH-AUDIT.md`'s "Code quality" section.
 
 Specifically look for:
 
@@ -698,10 +699,11 @@ advisory (works but not ideal).
 
 **Brief for sub-agent:**
 
-Follow `PUSH-AUDIT.md`'s "Style conformance -- judgment
-portion", applied to external code. `flake8` covers the
-mechanical half in CI, so report only what it cannot see: the conventions in `AGENTS.md`'s
-"Code style", and the comment-proportion rule (a comment
+Follow `PUSH-AUDIT.md`'s "Style conformance" section,
+applied to external code. `flake8` covers the
+mechanical half in CI, so report only what it cannot see:
+the conventions in `AGENTS.md`, and the comment-proportion
+rule from `PUSH-AUDIT.md`'s `comment-proportion` block (a comment
 states what the code cannot; history only as a lesson not to
 repeat).
 
@@ -752,7 +754,7 @@ Two specific questions beyond that brief:
 
 **Brief for sub-agent:**
 
-Follow `PUSH-AUDIT.md`'s "2c. Documentation review". For
+Follow `PUSH-AUDIT.md`'s "Documentation" section. For
 external PRs, note specifically whether `ARCHITECTURE.md`,
 `AGENTS.md`, `README.md`, or any `docs/` content needs
 updating -- external contributors rarely update these, so

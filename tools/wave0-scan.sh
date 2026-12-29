@@ -49,6 +49,10 @@ HEAD_SHA="$(git rev-parse --verify --quiet "$1^{commit}")" \
     || die "cannot resolve ${1}"
 RANGE="${BASE}..${HEAD_SHA}"
 
+# The path lists below are git pathspecs, which resolve against the current
+# directory; from a subdirectory they would match nothing and report "none".
+cd "$(git rev-parse --show-toplevel)" || die "not inside a work tree"
+
 # An empty range would make every scanner pass having read nothing.
 COUNT="$(git rev-list --count "$RANGE")"
 [ "$COUNT" -gt 0 ] || die "${1} has no commits that ${BASE_REF} lacks"
@@ -97,7 +101,7 @@ CONTROL_PATHS=(
 # What a fork would edit to change what gets installed, packaged or generated.
 BUILD_PATHS=(
     pyproject.toml MANIFEST.in
-    ':(glob)**/requirements*.txt' ':(glob)**/setup.py' ':(glob)**/setup.cfg'
+    ':(glob)**/*requirements*.txt' ':(glob)**/setup.py' ':(glob)**/setup.cfg'
     ':(glob)**/Dockerfile*' ':(glob)**/docker-compose*.yml' ':(glob)**/compose*.yml'
     ':(glob)deploy/ansible/**'
 )

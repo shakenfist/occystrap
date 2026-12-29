@@ -4,6 +4,8 @@ This file is local-only — never staged, never committed,
 never pushed. It captures the state of a single external
 PR review so that returning to the worktree later does not
 require reconstructing context from scratch.
+The `/REVIEW-STATE.md` entry in `.gitignore` is what backs
+that rule, so do not rename the file.
 
 Copy this template into the review's worktree as
 `REVIEW-STATE.md` at the start of a review (after Step 0
@@ -103,7 +105,7 @@ this contributor changes the choice, note that too.
 
 This repository's boundary is the workflow-approval click,
 not per-job fork guards — see `MERGE-TEMPLATE.md` Step 7
-and "Fork pull requests" in `docs/testing.md`. So the state
+and "Fork pull requests" in `docs/development.md`. So the state
 of that decision is review state, and belongs here.
 
 - **Workflows approved?**: <yes / no / "approved before the
