@@ -9,8 +9,8 @@ import testtools
 from occystrap import progress
 
 
-# The tests below step the fake clock either side of the module's
-# throttle, so they break confusingly if it is changed without them.
+# Derived from the module constant so the tests follow the throttle if it
+# changes. The +/- 1.0 straddle still assumes the interval exceeds a second.
 _INTERVAL = progress._FALLBACK_INTERVAL
 
 
@@ -71,6 +71,21 @@ class TestLayerProgress(testtools.TestCase):
         self.log.info.assert_not_called()
         self.tqdm.assert_not_called()
 
+    def test_non_tty_zero_total_logs_no_percentage(self) -> None:
+        # total=0 is falsy, so it takes the same branch as no total at
+        # all. Testing "is not None" here would divide by zero.
+        with progress.LayerProgress(total=0, desc='Empty',
+                                    unit='layers') as empty:
+            self.now += _INTERVAL
+            empty.update()
+
+        self.assertEqual(self.log.info.call_args_list, [
+            mock.call('Empty: starting'),
+            mock.call('Empty: 1 layers'),
+        ])
+        self.tqdm.assert_not_called()
+        self.log.debug.assert_not_called()
+
     def test_tty_uses_tqdm_and_closes_only_once(self) -> None:
         self.stderr.isatty.return_value = True
 
@@ -113,19 +128,6 @@ class TestLayerProgress(testtools.TestCase):
 
         self.tqdm.assert_called_once()
         self.log.info.assert_not_called()
-
-    def test_non_tty_zero_total_logs_no_percentage(self) -> None:
-        # total=0 is falsy, so it takes the same branch as no total at
-        # all. Testing "is not None" here would divide by zero.
-        with progress.LayerProgress(total=0, desc='Empty',
-                                    unit='layers') as empty:
-            self.now += _INTERVAL
-            empty.update()
-
-        self.assertEqual(self.log.info.call_args_list, [
-            mock.call('Empty: starting'),
-            mock.call('Empty: 1 layers'),
-        ])
 
     def test_redirect_logging_uses_tqdm_on_tty(self) -> None:
         self.stderr.isatty.return_value = True

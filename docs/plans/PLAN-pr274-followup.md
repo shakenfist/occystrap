@@ -34,8 +34,10 @@ A mutation run over sixteen single-edit mutants of `progress.py`,
 each checked against the new tests alone, killed thirteen, every one
 by the test whose name claims the behaviour. That is what this plan
 treats as the measure of the contribution: the tests are coverage,
-not decoration. The three survivors are what this plan picks up,
-together with one documentation line the merge falsifies.
+not decoration. Of the three survivors, two (items 4 and 5) are
+killed by this plan and one (item 6, the manual path) cannot be
+until #276 is resolved. The plan also corrects one documentation
+line the merge falsifies.
 
 Two defects the review found in `progress.py` itself are not this
 plan's work. They predate the PR and are filed as
@@ -44,7 +46,7 @@ plan's work. They predate the PR and are filed as
 
 ## Mission and problem statement
 
-Close the three gaps the mutation run exposed, and correct the one
+Close the gaps the mutation run exposed, and correct the one
 documentation statement that PR #274 makes untrue. Nothing here is
 urgent and nothing here is a behaviour fix; this is the tail of
 someone else's good contribution.
@@ -58,32 +60,23 @@ change, and `progress.py` is unmodified by it.
 
 ## Should fix
 
-1. **`docs/reading-guide.md:169` becomes false on merge.** It reads
-   "`progress.py` has no unit tests yet (occystrap#261)". Rewrite the
-   bullet to point at `occystrap/tests/test_progress.py` and drop the
-   issue reference, which is closed by the merge. This is the only
-   item here that is wrong rather than merely thin, and it is ours
-   because external contributors do not know this file exists.
-
-   **Done.** The bullet now names the `isatty()` branch the tests
-   exist to cover and cites #276 and #277 instead of the closed
-   #261.
+1. **`docs/reading-guide.md` said "`progress.py` has no unit tests
+   yet (occystrap#261)", which the merge falsified.** The `progress.py`
+   bullet now names the `isatty()` branch the tests exist to cover,
+   points at `occystrap/tests/test_progress.py`, and cites #276 and
+   #277 instead of the closed #261. This was the only item here that
+   was wrong rather than merely thin, and it is ours because external
+   contributors do not know this file exists.
 
 ## Should consider
 
-2. **Name `_FALLBACK_INTERVAL` in the test.** The new tests advance a
-   fake clock by `29.0` and then `1.0` to straddle the throttle, and
-   hardcode `37%`. All three are correct and all three are magic:
-   change the module constant and the failure is an opaque call-list
-   diff. Either derive the steps from `progress._FALLBACK_INTERVAL`
-   or add one comment naming it. The repository's
-   `comment-proportion` rule is about exactly this -- the part a
-   future reader cannot infer from the code.
-
-   **Done**, earlier than planned. Item 4's test is a third test
-   straddling the throttle, which made the literals worth removing
-   now rather than later: the fake clock steps by
-   `progress._FALLBACK_INTERVAL`.
+2. **The tests name `_FALLBACK_INTERVAL`.** They used to advance a
+   fake clock by `29.0` and then `1.0` to straddle the throttle, so
+   changing the module constant gave an opaque call-list diff. The
+   fake clock now steps by `progress._FALLBACK_INTERVAL`, which was
+   worth doing here rather than later because item 4's test is a
+   third one straddling the throttle. The `37%` literal is the
+   floor of 3/8 and stays.
 
 3. **`assertEqual` argument order.** The new file passes the observed
    value first; `testtools.TestCase.assertEqual(expected, observed)`
@@ -97,36 +90,31 @@ change, and `progress.py` is unmodified by it.
 
 ## Test coverage gaps
 
-Each of these is a mutant that **survived** the run described in
-Situation, which is to say a change to `progress.py` that the current
-tests would not notice. They are listed in the order worth doing.
+Items 4, 5 and 6 are the three mutants that **survived** the run
+described in Situation, which is to say changes to `progress.py` that
+the merged tests would not notice. Item 7 is a gap, not a mutant. They
+are listed in the order worth doing.
 
-4. **The TTY probe's timing is not pinned.** `__init__` sets
+4. **The TTY probe's timing is now pinned.** `__init__` sets
    `self._is_tty = sys.stderr.isatty()`, so TTY-ness is decided at
-   construction. Moving that probe into `__enter__` passes all six
-   new tests unchanged -- verified by mutation. Issue #261 named this
-   in its first sentence ("branches on `sys.stderr.isatty()` at
-   construction"), so it is the one behaviour the issue asked for that
-   the merged tests do not hold. A test constructs with `isatty`
-   returning True, flips it to False, then enters, and asserts `tqdm`
-   was still called.
-
-   **Done**: `test_tty_is_decided_at_construction_not_on_entry`
+   construction. Moving that probe into `__enter__` passed all six
+   merged tests -- verified by mutation -- and issue #261 named this
+   in its first sentence. `test_tty_is_decided_at_construction_not_on_entry`
    constructs with `isatty` True, flips it to False, enters, and
-   asserts `tqdm` was still called. The mutant now dies on it.
+   asserts `tqdm` was still called; the mutant dies on it.
 
-5. **`total=0` is not covered.** `if self._total:` treats zero as "no
-   total". Changing either occurrence to `is not None` passes all six
-   tests -- verified by mutation, at both sites -- and would raise
-   `ZeroDivisionError` on the percentage. The behaviour as shipped is
-   correct (`'Empty: starting'`, then `'Empty: 1 layers'`, no
-   percentage), so this is an unpinned invariant and not a live bug.
-   A test asserts those two lines for `total=0`.
+5. **`total=0` is now covered.** `if self._total:` treats zero as "no
+   total". Changing either occurrence to `is not None` passed all six
+   merged tests -- verified by mutation, at both sites -- and would
+   raise `ZeroDivisionError` on the percentage. The shipped behaviour
+   is correct, so this was an unpinned invariant and not a live bug.
+   `test_non_tty_zero_total_logs_no_percentage` asserts
+   `'Empty: starting'` then `'Empty: 1 layers'` and nothing else; both
+   mutants die on it.
 
-   **Done**: `test_non_tty_zero_total_logs_no_percentage` asserts
-   exactly those two lines. Both sites' mutants now die on it.
+The two items below are not killed by this plan.
 
-6. **The manual path is not covered**, because it does not work. See
+6. **The manual path is not covered** (the sixteenth-mutant survivor), because it does not work. See
    [#276](https://github.com/shakenfist/occystrap/issues/276): every
    new test uses `with`, and a caller that does not gets the log
    fallback even on a TTY. The test to write depends on which way
@@ -145,9 +133,10 @@ merged, which is sooner than "take whatever time you need" implies.
 That is a courtesy debt rather than a process error: the contributor
 should be told they are done so they do not write them twice.
 
-After this plan's work, every one of the sixteen mutants used to
-measure PR #274 is killed by a test named for the behaviour it
-breaks.
+After this plan's work, fifteen of the sixteen mutants used to
+measure PR #274 are killed by a test named for the behaviour they
+break; the sixteenth is item 6's manual-path mutant, which closes
+with #276.
 
 ## Execution
 
@@ -158,13 +147,19 @@ recorded judgement rather than work.
 
 The push-audit phase that `plan-push-audit-phase` requires of every
 master plan is not separable here: the whole plan is one pull
-request, so `PUSH-AUDIT.md` is run over that pull request's merge
-commit against its first parent, and the result recorded below
-before this plan is marked Complete.
+request, and for a single pull request the diff of the branch against
+`origin/develop` is the same as its merge commit against its first
+parent, so the audit is recorded in this pull request rather than
+after it. No later pull request carries a `Merged:` cell, so the plan
+and its index row are Complete here.
 
-- **Merged:** (to be recorded -- the merge commit of this plan's
-  pull request, read against its first parent)
-- **Push audit:** (to be recorded)
+- **Push audit:** `origin/develop...HEAD`, 233 insertions and 6
+  deletions over four files (this plan, its index row, the reading
+  guide, `test_progress.py`). `pre-commit run --all-files` and the
+  unit suite pass. The full `PUSH-AUDIT.md` runbook was not worked
+  through for a change of documents and one test file; the
+  code-quality, comment-proportion and line-length checks it opens
+  with were applied to the diff by hand.
 
 ## Administration / Tracking / Context
 
