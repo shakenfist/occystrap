@@ -165,8 +165,13 @@ at the end:
   (occystrap#256) and does not compare a blob against its declared
   mediaType (occystrap#257).
 - **`occystrap/progress.py`**, **`occystrap/common.py`**,
-  **`occystrap/constants.py`** -- small and self-explanatory;
-  `progress.py` has no unit tests yet (occystrap#261).
+  **`occystrap/constants.py`** -- small and self-explanatory.
+  `progress.py` branches on `sys.stderr.isatty()` at construction and
+  behaves differently on each side of that branch, so read
+  `occystrap/tests/test_progress.py` beside it: the tests are where
+  the throttled non-TTY fallback and the tqdm path are pinned.
+  Two known defects in it are open, both about the non-TTY side
+  (occystrap#276, occystrap#277).
 
 ### 8. The tests
 
