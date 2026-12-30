@@ -9,6 +9,11 @@ import testtools
 from occystrap import progress
 
 
+# Derived from the module constant so the tests follow the throttle if it
+# changes. The +/- 1.0 straddle still assumes the interval exceeds a second.
+_INTERVAL = progress._FALLBACK_INTERVAL
+
+
 class TestLayerProgress(testtools.TestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -35,7 +40,7 @@ class TestLayerProgress(testtools.TestCase):
         second_update = mock.call('Layers: 6/8 layers (75%)')
 
         with progress.LayerProgress(total=8, desc='Layers', unit='layers') as layers:
-            self.now += 29.0
+            self.now += _INTERVAL - 1.0
             layers.update()
             self.assertEqual(self.log.info.call_args_list, [starting])
 
@@ -43,7 +48,7 @@ class TestLayerProgress(testtools.TestCase):
             layers.update(2)
             self.assertEqual(self.log.info.call_args_list, [starting, first_update])
 
-            self.now += 29.0
+            self.now += _INTERVAL - 1.0
             layers.update(2)
             self.assertEqual(self.log.info.call_args_list, [starting, first_update])
 
@@ -56,7 +61,7 @@ class TestLayerProgress(testtools.TestCase):
 
     def test_non_tty_logs_byte_progress_at_debug_without_a_total(self) -> None:
         with progress.LayerProgress(desc='Blob', unit='B', log_level='debug') as blob:
-            self.now += 30.0
+            self.now += _INTERVAL
             blob.update(128)
 
         self.assertEqual(self.log.debug.call_args_list, [
@@ -66,11 +71,26 @@ class TestLayerProgress(testtools.TestCase):
         self.log.info.assert_not_called()
         self.tqdm.assert_not_called()
 
+    def test_non_tty_zero_total_logs_no_percentage(self) -> None:
+        # total=0 is falsy, so it takes the same branch as no total at
+        # all. Testing "is not None" here would divide by zero.
+        with progress.LayerProgress(total=0, desc='Empty',
+                                    unit='layers') as empty:
+            self.now += _INTERVAL
+            empty.update()
+
+        self.assertEqual(self.log.info.call_args_list, [
+            mock.call('Empty: starting'),
+            mock.call('Empty: 1 layers'),
+        ])
+        self.tqdm.assert_not_called()
+        self.log.debug.assert_not_called()
+
     def test_tty_uses_tqdm_and_closes_only_once(self) -> None:
         self.stderr.isatty.return_value = True
 
         with progress.LayerProgress(total=10, desc='Blob', unit='B', unit_scale=True, position=1) as blob:
-            self.now += 30.0
+            self.now += _INTERVAL
             blob.update(4)
 
         self.tqdm.assert_called_once_with(
@@ -94,6 +114,20 @@ class TestLayerProgress(testtools.TestCase):
 
         self.tqdm.assert_called_once()
         self.tqdm.return_value.close.assert_called_once_with()
+
+    def test_tty_is_decided_at_construction_not_on_entry(self) -> None:
+        # LayerProgress reads isatty() in __init__, so a caller that
+        # builds it on a TTY and enters later still gets a bar. Probing
+        # on entry instead passes every other test in this file.
+        self.stderr.isatty.return_value = True
+        blob = progress.LayerProgress(desc='Blob')
+        self.stderr.isatty.return_value = False
+
+        with blob:
+            pass
+
+        self.tqdm.assert_called_once()
+        self.log.info.assert_not_called()
 
     def test_redirect_logging_uses_tqdm_on_tty(self) -> None:
         self.stderr.isatty.return_value = True
