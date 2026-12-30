@@ -49,6 +49,8 @@ documentation statement that PR #274 makes untrue. Nothing here is
 urgent and nothing here is a behaviour fix; this is the tail of
 someone else's good contribution.
 
+PR #274 merged as `c55d8b3` on 2026-12-30, closing #261.
+
 ## Must fix
 
 Nothing. The review found no correctness defect in the merged
@@ -63,6 +65,10 @@ change, and `progress.py` is unmodified by it.
    item here that is wrong rather than merely thin, and it is ours
    because external contributors do not know this file exists.
 
+   **Done.** The bullet now names the `isatty()` branch the tests
+   exist to cover and cites #276 and #277 instead of the closed
+   #261.
+
 ## Should consider
 
 2. **Name `_FALLBACK_INTERVAL` in the test.** The new tests advance a
@@ -74,6 +80,11 @@ change, and `progress.py` is unmodified by it.
    `comment-proportion` rule is about exactly this -- the part a
    future reader cannot infer from the code.
 
+   **Done**, earlier than planned. Item 4's test is a third test
+   straddling the throttle, which made the literals worth removing
+   now rather than later: the fake clock steps by
+   `progress._FALLBACK_INTERVAL`.
+
 3. **`assertEqual` argument order.** The new file passes the observed
    value first; `testtools.TestCase.assertEqual(expected, observed)`
    means a failure labels the two sides the wrong way round. Do not
@@ -81,6 +92,8 @@ change, and `progress.py` is unmodified by it.
    mixed, roughly 199 calls with the literal last against 194 with it
    first. Either settle the convention for the whole suite or leave
    this alone. Settling it is a bigger change than this plan.
+   **Not done**, deliberately, and not worth reopening without a
+   decision about the whole suite.
 
 ## Test coverage gaps
 
@@ -98,6 +111,10 @@ tests would not notice. They are listed in the order worth doing.
    returning True, flips it to False, then enters, and asserts `tqdm`
    was still called.
 
+   **Done**: `test_tty_is_decided_at_construction_not_on_entry`
+   constructs with `isatty` True, flips it to False, enters, and
+   asserts `tqdm` was still called. The mutant now dies on it.
+
 5. **`total=0` is not covered.** `if self._total:` treats zero as "no
    total". Changing either occurrence to `is not None` passes all six
    tests -- verified by mutation, at both sites -- and would raise
@@ -105,6 +122,9 @@ tests would not notice. They are listed in the order worth doing.
    correct (`'Empty: starting'`, then `'Empty: 1 layers'`, no
    percentage), so this is an unpinned invariant and not a live bug.
    A test asserts those two lines for `total=0`.
+
+   **Done**: `test_non_tty_zero_total_logs_no_percentage` asserts
+   exactly those two lines. Both sites' mutants now die on it.
 
 6. **The manual path is not covered**, because it does not work. See
    [#276](https://github.com/shakenfist/occystrap/issues/276): every
@@ -119,9 +139,15 @@ tests would not notice. They are listed in the order worth doing.
    declined, so the next reader does not re-derive it.
 
 Items 4 and 5 were offered to the contributor as optional notes on
-PR #274, explicitly not as a condition of merge. If they pick them
-up, strike them from this plan; if they do not, they are ours and
-they are small.
+PR #274, explicitly not as a condition of merge, and we said we were
+equally happy to take them. We took them, in the same session the PR
+merged, which is sooner than "take whatever time you need" implies.
+That is a courtesy debt rather than a process error: the contributor
+should be told they are done so they do not write them twice.
+
+After this plan's work, every one of the sixteen mutants used to
+measure PR #274 is killed by a test named for the behaviour it
+breaks.
 
 ## Execution
 
@@ -136,7 +162,8 @@ request, so `PUSH-AUDIT.md` is run over that pull request's merge
 commit against its first parent, and the result recorded below
 before this plan is marked Complete.
 
-- **Merged:** (to be recorded)
+- **Merged:** (to be recorded -- the merge commit of this plan's
+  pull request, read against its first parent)
 - **Push audit:** (to be recorded)
 
 ## Administration / Tracking / Context
