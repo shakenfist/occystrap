@@ -4,7 +4,7 @@ repos:
   # Supply chain workflow runs this same hook, so this rev is the only
   # place the version is written down.
   - repo: https://github.com/stbenjam/skillsaw
-    rev: v0.23.0
+    rev: v0.25.0
     hooks:
       - id: skillsaw
 
@@ -15,7 +15,7 @@ repos:
         args: ['-config-file', '.github/actionlint.yaml']
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1
+    rev: v0.12.0.1
     hooks:
       - id: shellcheck
         files: ^(tools/|release\.sh)
