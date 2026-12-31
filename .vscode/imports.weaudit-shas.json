@@ -1,17 +1,6 @@
 {
   "version": 1,
   "files": {
-    ".github/workflows/codeql-analysis.yml": {
-      "sha": "d47d989db0b635f5c811da4f06f0607bcfdaf526",
-      "date": "2026-12-01",
-      "imported": {
-        "repo": "shakenfist/development",
-        "reviewer": "mikal",
-        "path": ".github/workflows/codeql-analysis.yml",
-        "commit": "db0cfcb0cbdbe0d927ab2b76d32f69e414f7c7c7",
-        "verified": true
-      }
-    },
     ".github/workflows/export-repo-config.yml": {
       "sha": "b9b3936053b8685ef0ae47f656b2f35aa62ba637",
       "date": "2026-09-27",
@@ -31,17 +20,6 @@
         "reviewer": "mikal",
         "path": ".github/workflows/mermaid-lint.yml",
         "commit": "7857c18ca5b7fe8fb3037bce1ee7379b22b4c652",
-        "verified": true
-      }
-    },
-    ".github/workflows/prune-reviews.yml": {
-      "sha": "e26503ce741b47a1e1fa6edceae8ab710619ac54",
-      "date": "2026-11-25",
-      "imported": {
-        "repo": "shakenfist/development",
-        "reviewer": "mikal",
-        "path": ".github/workflows/prune-reviews.yml",
-        "commit": "ba5b12a0ff28ee446c284c591e01dffa60746df7",
         "verified": true
       }
     },
